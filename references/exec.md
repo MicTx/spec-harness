@@ -8,7 +8,7 @@ Quick requires a named clean Git checkout, an unstaged index and no competing dr
 
 ## Standard path
 
-After `plan-go`, `/spec:run` follows the ready DAG inside each boundary, runs the declared verify, checkpoints, then enters `/spec:check`. `verify --all` stops at the first failure and never re-runs checked cards. Repair packages use the same loop. Use `plan-amend` for authorized additions or revisions; `spec.py list` and `spec.py diff` are read-only. Project verify timeout: 1800s (`SPEC_PROJECT_VERIFY_TIMEOUT` overrides it). CLI output is concise; add `--json` for the full result.
+After `plan-go`, `/spec:run` follows the ready DAG inside each boundary, runs the declared verify, checkpoints, then enters `/spec:check`. `verify --all` stops at the first failure and never re-runs checked cards. Repair packages use the same loop. Use `plan-amend` for authorized additions or revisions; `spec.py list` and `spec.py diff` are read-only. `spec.py status` is the read-only state report — next action plus inventory — and it also answers when no package binds the branch. Project verify timeout: 1800s (`SPEC_PROJECT_VERIFY_TIMEOUT` overrides it). CLI output is concise; add `--json` for the full result.
 
 ## Delivery Recovery
 

@@ -16,6 +16,7 @@ Decide what you want to accomplish first, then pick the one document that does i
 
 ## I want to operate it
 
+- Read-only state: `/spec status` reports the next action, the latest delivery and the package counts, also on a branch with no bound package; it never plans, edits or commits.
 - Repair a delivered spec: `/spec:repair <archived-slug>` creates a regular v3 package marked with `kind: repair` and `repair-of`, then follows the standard planning and gate.
 - [Git workflow (English)](git-workflow.en.md)
 - [Git 工作流（中文）](git-workflow.md)

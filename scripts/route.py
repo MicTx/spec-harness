@@ -55,6 +55,7 @@ BRIEF_BUDGET = 900
 
 RECOVERY_PENDING_LIMIT = 5
 RECOVERY_DIRECTIVE_LIMIT = 400
+UNBOUND_NEXT = "No package binds this branch. Run /spec <goal> to plan one; spec.py list has the inventory."
 
 
 def _gate_action(item: dict) -> str:
@@ -73,10 +74,7 @@ def _single_line(value: object, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     cleaned = "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in value)
-    text = " ".join(cleaned.split())
-    if limit > 0 and len(text) > limit:
-        text = text[: limit - 1].rstrip() + "…"
-    return text
+    return _truncate_line(" ".join(cleaned.split()), limit)
 
 
 def _latest_failed_run(package: Path, task_id: str, command: str = "") -> dict:
@@ -433,14 +431,25 @@ def archived_card(root: Path) -> dict | None:
             )
     finish, requested = effective_finish(_directory, spec)
     pending = finish == "push" or finish == "merge" and not handoff_completed(_directory, "merge")
-    state = "push" if pending else "delivered"
+    card = completion_card(slug, finish, pending)
     if pending:
-        next_text = f"Delivery is archived; run spec.py push to retry the authorized {finish} handoff."
+        card["next"] = f"Delivery is archived; run spec.py push to retry the authorized {finish} handoff."
     elif finish != requested:
-        next_text = "Committed locally by decision; no merge or push performed."
-    else:
-        next_text = f"Delivery complete (V4 {finish}); no active package on this branch."
-    return dict(slug=slug, state=state, stage=STAGE_FOR_STATE[state], archived=True, next=next_text)
+        card["next"] = "Committed locally by decision; no merge or push performed."
+    return card
+
+
+def status_card(root: Path) -> dict:
+    """Read-only state report; it also answers when no package binds the branch."""
+    try:
+        return next_card(root, None)
+    except (OSError, ValueError, KeyError):
+        pass
+    return (
+        worktree_card(root)
+        or archived_card(root)
+        or dict(slug=gitx.branch(root) or "detached HEAD", state="no-package", next=UNBOUND_NEXT)
+    )
 
 
 def worktree_card(root: Path) -> dict | None:

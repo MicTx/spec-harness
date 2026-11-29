@@ -69,6 +69,7 @@ Without a bound package, `/spec` enters the `plan` planning flow. A bound packag
 | Command | Purpose |
 | --- | --- |
 | `/spec <goal>` | Plan, or continue the package bound to this branch |
+| `/spec status` | Read-only report of the next action, the latest delivery and the package counts; answers without a bound package |
 | `/spec:plan <goal>` | Explicit planning entry: create or refine the package, lint, resolve forks, `plan-go` |
 | `/spec:run [goal]` | Resume a package or verify a small reversible fix in the current checkout without committing |
 | `/spec:repair <archived-slug>` | Create an ordinary `kind: repair` package with `repair-of` metadata, then use the standard plan and gate |

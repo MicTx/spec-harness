@@ -37,6 +37,7 @@ The user is the last resort, not the first; climb the ladder: resolve from repos
 | User command | Purpose |
 | --- | --- |
 | `/spec <goal>` | Plan when no package is bound; otherwise continue execution |
+| `/spec status` | Read-only `spec.py status`: next action, latest archive and package counts; answers where `next` has no bound package |
 | `/spec:plan <goal>` | Create or refine the package: lint, forks, `plan-go` |
 | `/spec:run [goal]` | Resume a package or run a small goal in the current checkout |
 | `/spec:repair <slug>` | Create a regular v3 package with `kind: repair` and `repair-of` metadata, then follow the standard plan and gate |

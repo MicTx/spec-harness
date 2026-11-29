@@ -211,6 +211,7 @@ skill_dir_for() {
 
 host_label_for() {
   case "$1" in
+    claude) printf '%s\n' "Claude Code" ;;
     claude-desktop) printf '%s\n' "Claude Desktop" ;;
     agents) printf '%s\n' "Shared Agents" ;;
     codex) printf '%s\n' "Codex" ;;
@@ -569,6 +570,66 @@ is_foreign_skill() {
   ! is_installer_owned "$target"
 }
 
+MAGPIE_LIBRARY_SKILLS_DIR="${MAGPIE_LIBRARY_SKILLS_DIR:-$HOME/.config/magpie/library/skills}"
+
+# Magpie-managed skill library (if present): one physical copy of every shared
+# skill at ~/.config/magpie/library/skills/<name>, fanned out to each agent as
+# single-hop symlinks. When the installed entity lives there, every host link
+# resolves to the same directory and one upgrade serves every host.
+magpie_entity_for() {
+  local link="$1" target
+  [ -L "$link" ] || return 1
+  target="$(readlink "$link")"
+  case "$target" in
+    "$HOME/"*.config/magpie/library/skills/*|*/.config/magpie/library/skills/*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "${MAGPIE_LIBRARY_SKILLS_DIR%/}/$SKILL_NAME"
+}
+
+# The one directory this run treats as the installed skill entity. Resolution
+# order: the Claude link (which may point into the Magpie library), then the
+# Magpie library's own copy, then any enabled host's target. Once set, every
+# host target is compared against (or created as a link to) this entity, so a
+# Magpie-managed machine keeps exactly one copy per skill name.
+resolve_install_entity() {
+  local resolved host dir candidate
+  if resolved="$(skill_link_resolve "$CLAUDE_SKILLS_DIR/$SKILL_NAME")" && is_installer_owned "$resolved"; then
+    INSTALL_ENTITY="$resolved"
+    return 0
+  fi
+  if [ -d "$MAGPIE_LIBRARY_SKILLS_DIR/$SKILL_NAME" ] && is_installer_owned "$MAGPIE_LIBRARY_SKILLS_DIR/$SKILL_NAME"; then
+    INSTALL_ENTITY="$MAGPIE_LIBRARY_SKILLS_DIR/$SKILL_NAME"
+    return 0
+  fi
+  for host in claude pi "${SKILL_ONLY_HOSTS[@]}"; do
+    host_enabled "$host" || continue
+    if [ "$host" = "claude" ]; then
+      candidate="$CLAUDE_SKILLS_DIR/$SKILL_NAME"
+    elif [ "$host" = "pi" ]; then
+      candidate="$PI_SKILLS_DIR/$SKILL_NAME"
+    else
+      dir="$(skill_dir_for "$host" 2>/dev/null)" || continue
+      candidate="$dir/$SKILL_NAME"
+    fi
+    if [ -d "$candidate" ] && [ ! -L "$candidate" ] && is_installer_owned "$candidate"; then
+      INSTALL_ENTITY="$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# True when the path at $1 is a working single-hop link that resolves to the
+# shared install entity. Used by backup_existing to adopt such a link instead
+# of backing it up; dangling, chained and foreign links stay strict.
+adopted_link() {
+  [ -n "${INSTALL_ENTITY:-}" ] || return 1
+  [ -L "$1" ] || return 1
+  [ -e "$1" ] || return 1
+  [ "$(abs_path "$1")" = "$INSTALL_ENTITY" ] || return 1
+}
+
 ensure_replaceable() {
   local target="$1"
   reject_symlink "$target"
@@ -583,6 +644,15 @@ backup_existing() {
   local target="$1"
   LAST_BACKUP_PATH=""
   target_exists "$target" || return 0
+  # A single-hop link to the shared install entity is adopted, not backed up:
+  # moving it would break every other host resolving to the same entity. The
+  # caller replaces it with a fresh link to the entity instead. Any other
+  # link (dangling, chained, pointing elsewhere) keeps the fail-closed
+  # contract via ensure_replaceable below.
+  if adopted_link "$target"; then
+    LAST_BACKUP_PATH=""
+    return 0
+  fi
   ensure_replaceable "$target"
 
   local timestamp backup_dir backup_path base counter marker marker_backup
@@ -857,7 +927,12 @@ check_name_collisions() {
 preflight_pi_targets() {
   local target="$PI_SKILLS_DIR/$SKILL_NAME"
   local stage
-  ensure_replaceable "$target"
+  # A Magpie-managed Pi target is a link to the shared entity; the real
+  # install adopts the link (install_pi), so a link is acceptable here. Any
+  # other target keeps the strict replaceable contract.
+  if [ ! -L "$target" ]; then
+    ensure_replaceable "$target"
+  fi
   ensure_replaceable "$(pi_template_file "base")"
   for stage in "${CLAUDE_ALIASES[@]}"; do
     ensure_replaceable "$(pi_template_file "$stage")"
@@ -882,13 +957,21 @@ preflight_targets() {
     fi
     dir="$(skill_dir_for "$host")"
     require_allowed_root "$(host_label_for "$host")" "$dir" "$(default_skill_dir_for "$host")"
-    ensure_replaceable "$dir/$SKILL_NAME"
+    # Entity routing adopts (backs up and links) a foreign or copy target, so
+    # only a symlink to elsewhere needs the strict refusal here; everything
+    # else is checked again by backup_existing inside install_skill_only_host.
+    if [ ! -L "$dir/$SKILL_NAME" ]; then
+      ensure_replaceable "$dir/$SKILL_NAME"
+    fi
   done
 }
 
 install_claude() {
   local runtime_dir="$1"
   local target="$CLAUDE_SKILLS_DIR/$SKILL_NAME"
+  # Magpie-managed machine: the entity lives at $INSTALL_ENTITY (the Claude
+  # link already points there), so the copy_runtime lands on the entity and
+  # the link keeps delivering it — nothing else to do here.
   log "Installing Claude Code skill to $target"
   copy_runtime "$runtime_dir" "$target"
   write_install_manifest "claude" "$target"
@@ -1011,10 +1094,21 @@ install_pi() {
   local runtime_dir="$1"
   local target="$PI_SKILLS_DIR/$SKILL_NAME"
   local stage
-  log "Installing Pi skill to $target"
-  copy_runtime "$runtime_dir" "$target"
-  write_install_manifest "pi" "$target"
-  "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host pi --installed-root "$target"
+  # Magpie-managed machine: adopt the shared entity instead of replacing Pi's
+  # link with a second copy. The prompt templates still land in Pi's own
+  # prompts directory — they are Pi-native command files, not skill payload.
+  if [ -n "${INSTALL_ENTITY:-}" ] && [ "$(abs_path "$(dirname "$target")")/$SKILL_NAME" != "$INSTALL_ENTITY" ]; then
+    log "Linking Pi skill to the shared install at $INSTALL_ENTITY"
+    backup_existing "$target"
+    ln -sfn "$INSTALL_ENTITY" "$target"
+    write_install_manifest "pi" "$INSTALL_ENTITY"
+    "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host pi --installed-root "$INSTALL_ENTITY"
+  else
+    log "Installing Pi skill to $target"
+    copy_runtime "$runtime_dir" "$target"
+    write_install_manifest "pi" "$target"
+    "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host pi --installed-root "$target"
+  fi
   log "Installing Pi prompt templates to $PI_PROMPTS_DIR (/spec, $(format_stage_aliases '/spec:' ', '))"
   pi_sweep_stale_templates
   pi_write_template "base"
@@ -1028,6 +1122,22 @@ install_skill_only_host() {
   local runtime_dir="$2"
   local target
   target="$(skill_dir_for "$host")/$SKILL_NAME"
+  # Magpie-managed machine: the entity already exists somewhere else (Magpie
+  # library, a relocated Claude root). Adopt it — link this host's path to the
+  # entity and point the host's hooks at the entity — so every host shares one
+  # copy and same-name duplicates never reappear. Fresh layout (no entity yet):
+  # the first host install creates the entity in place as before.
+  if [ -n "${INSTALL_ENTITY:-}" ] && [ "$(abs_path "$(dirname "$target")")/$SKILL_NAME" != "$INSTALL_ENTITY" ]; then
+    log "Linking $(host_label_for "$host") skill to the shared install at $INSTALL_ENTITY"
+    ensure_private_dir "$(dirname "$target")"
+    # A pre-link copy at the target is backed up, then replaced by the link —
+    # same contract as copy_runtime, never an overlay.
+    backup_existing "$target"
+    ln -sfn "$INSTALL_ENTITY" "$target"
+    write_install_manifest "$host" "$INSTALL_ENTITY"
+    "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host "$host" --installed-root "$INSTALL_ENTITY"
+    return 0
+  fi
   log "Installing $(host_label_for "$host") skill to $target"
   copy_runtime "$runtime_dir" "$target"
   write_install_manifest "$host" "$target"
@@ -1117,7 +1227,8 @@ skill_link_resolve() {
 
 # Skill-only hosts often alias their `spec` directory to another host's
 # install (Magpie-managed fan-out links are the common case). When the
-# symlink points at a target this run keeps current, the link already
+# symlink points at a target this run keeps current — including the shared
+# install entity the run routes every host to — the link already
 # delivers the latest skill and no separate copy is needed.
 skill_link_current() {
   local host="$1"
@@ -1132,11 +1243,19 @@ skill_link_current() {
     link_target="$(readlink "$link")"
     case "$link_target" in
       /*) ;;
-      *) link_target="$(cd "$(dirname "$link")" && cd "$(dirname "$link_target")" 2>/dev/null && printf '%s/%s\n' "$(pwd)" "$(basename "$link_target")")" || return 1 ;;
+      *) link_target="$(cd "$(dirname "$link")" && cd "$(dirname "$link_target")" 2>/dev/null && printf '%s/%s\n' "$(pwd)" "$(basename "$target")")" || return 1 ;;
     esac
     [ "$link_target" = "$claude_link" ] || return 1
     resolved="$(skill_link_resolve "$claude_link")" || return 1
     is_installer_owned "$resolved" || return 1
+  fi
+  # The shared entity this run routes every host to counts, whatever
+  # directory it lives in (Magpie library, a relocated Claude root, ...) —
+  # except when this host's own path IS the entity: a link that resolves to
+  # itself means the entity lives here and the real install upgrades it in
+  # place, which is not "already current".
+  if [ -n "${INSTALL_ENTITY:-}" ] && [ "$resolved" = "$INSTALL_ENTITY" ] && [ "$resolved" != "$link" ]; then
+    return 0
   fi
   # Only a target this installer owns and keeps current this run counts.
   if host_enabled claude && [ "$resolved" = "$CLAUDE_SKILLS_DIR/$SKILL_NAME" ]; then
@@ -1173,21 +1292,31 @@ preview_target_for() {
 # logic as a real install (owned/foreign/symlink), then stop before any write.
 dry_run_report() {
   local host target resolved_claude
-  # Mirror the real install's ordering: a real install resolves the Claude
-  # skill link inside check_name_collisions before any skill-only verdict, so
-  # the preview must resolve it too. A link the real install would refuse
-  # (dangling, chained, non-owned) stays unresolved here and is reported as a
-  # symlink refusal instead of aborting a zero-write preview.
+  # Mirror the real install's ordering: a real install resolves the shared
+  # entity (Claude link, else the Magpie library copy) before any skill-only
+  # verdict, so the preview resolves it too. A link the real install would
+  # refuse (dangling, chained, non-owned) stays unresolved here and is
+  # reported as a symlink refusal instead of aborting a zero-write preview.
+  INSTALL_ENTITY=""
+  resolve_install_entity || INSTALL_ENTITY=""
   if host_enabled claude; then
-    if resolved_claude="$(skill_link_resolve "$CLAUDE_SKILLS_DIR/$SKILL_NAME")"; then
-      if is_installer_owned "$resolved_claude"; then
-        CLAUDE_SKILLS_DIR="$(dirname "$resolved_claude")"
-      fi
+    if resolved_claude="$(skill_link_resolve "$CLAUDE_SKILLS_DIR/$SKILL_NAME")" && is_installer_owned "$resolved_claude"; then
+      CLAUDE_SKILLS_DIR="$(dirname "$resolved_claude")"
     fi
   fi
   for host in claude pi "${SKILL_ONLY_HOSTS[@]}"; do
     host_enabled "$host" || continue
     target="$(preview_target_for "$host")"
+    # Entity hosts (claude, pi) are upgraded in place by the real install even
+    # when their path resolves to the entity, so they never take the
+    # "already current" wording — classify them first, by host.
+    if [ -n "${INSTALL_ENTITY:-}" ] && [ "$target" = "$INSTALL_ENTITY" ]; then
+      # This host's own path IS the entity: the real install upgrades it in
+      # place (install_claude/install_pi/install_skill_only_host fall through
+      # to copy_runtime when target == entity).
+      printf 'would upgrade %s skill in place: %s\n' "$host" "$target"
+      continue
+    fi
     case " ${SKILL_ONLY_HOSTS[*]} " in
       *" $host "*)
         if skill_link_current "$host"; then
@@ -1196,6 +1325,42 @@ dry_run_report() {
         fi
         ;;
     esac
+    # An existing link that is NOT the entity keeps the fail-closed contract:
+    # dangling and chained links say so instead of being silently re-pointed.
+    if [ -L "$target" ] && ! [ -e "$target" ]; then
+      printf 'would refuse symlink target (dangling): %s (%s)\n' "$(host_label_for "$host")" "$target"
+      continue
+    fi
+    if [ -L "$target" ] && [ -L "$(readlink "$target")" ]; then
+      printf 'would refuse symlink target (chained): %s (%s)\n' "$(host_label_for "$host")" "$target"
+      continue
+    fi
+    if [ -n "${INSTALL_ENTITY:-}" ]; then
+      # Every host routes to the shared entity: a missing, copy or symlink
+      # target all end up as one link to $INSTALL_ENTITY. abs_path follows a
+      # symlinked target, so compare the link's own path (no resolution).
+      case "$target" in
+        "$INSTALL_ENTITY")
+          printf 'already current via symlink: %s (%s)\n' "$(host_label_for "$host")" "$target"
+          ;;
+        "$HOME/.claude/skills/$SKILL_NAME")
+          printf 'would upgrade Claude Code skill in place: %s\n' "$target"
+          ;;
+        "$HOME/.pi/agent/skills/$SKILL_NAME")
+          printf 'would upgrade Pi skill in place: %s\n' "$target"
+          ;;
+        *)
+          if [ -L "$target" ]; then
+            printf 'would link %s skill to the shared install: %s -> %s\n' "$(host_label_for "$host")" "$target" "$INSTALL_ENTITY"
+          elif target_exists "$target"; then
+            printf 'would replace %s copy with a link to the shared install: %s\n' "$(host_label_for "$host")" "$target"
+          else
+            printf 'would link %s skill to the shared install: %s\n' "$(host_label_for "$host")" "$target"
+          fi
+          ;;
+      esac
+      continue
+    fi
     if [ -L "$target" ]; then
       printf 'would refuse symlink target: %s (%s)\n' "$(host_label_for "$host")" "$target"
     elif ! target_exists "$target"; then
@@ -1241,6 +1406,14 @@ main() {
   if [ "$PREFLIGHT_ONLY" = "1" ]; then
     log "Installer preflight passed."
     return 0
+  fi
+
+  # Resolve the one shared entity before any host is written. A Magpie-managed
+  # machine resolves through its links; a fresh machine resolves to nothing and
+  # the first install creates the entity in its own skills root, as before.
+  INSTALL_ENTITY=""
+  if resolve_install_entity; then
+    log "Routing every host to the shared install entity: $INSTALL_ENTITY"
   fi
 
   if host_enabled claude; then

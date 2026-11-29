@@ -16,6 +16,7 @@
 
 ## 我想操作它
 
+- 只读状态：`/spec status` 报告下一步、最近交付与包数量，未绑定包的分支也能用；它不规划、不改文件、不提交。
 - 修复已交付规格：`/spec:repair <归档包>` 创建带 `kind: repair` 与 `repair-of` 元数据的普通 v3 包，再走标准规划和门禁。
 - [Git 工作流（中文）](git-workflow.md)
 - [Git workflow (English)](git-workflow.en.md)

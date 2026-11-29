@@ -42,7 +42,7 @@ def parser() -> argparse.ArgumentParser:
     amend.add_argument("--file", required=True)
     amend.add_argument("--revise", action="store_true")
     amend.add_argument("--by", default="")
-    for command in ("next", "list", "diff", "done", "push"):
+    for command in ("next", "status", "list", "diff", "done", "push"):
         commands.add_parser(command, parents=[inherited])
     verify = commands.add_parser("verify", parents=[inherited])
     verify.add_argument("tasks", nargs="*")
@@ -162,7 +162,11 @@ def emit(args: argparse.Namespace, result: dict) -> None:
         data = dict(card if isinstance(card, dict) else result)
         if "worktree" in result:
             data["worktree"] = result["worktree"]
-        print(route.render_brief(data, 460))
+        print(route.render_brief(data, route.BRIEF_BUDGET if "packages" in result else 460))
+        if isinstance(result.get("packages"), list):
+            archived = [entry["slug"] for entry in result["packages"] if entry["archived"]]
+            latest = f", latest {archived[-1]}" if archived else ""
+            print(f"Packages: {len(result['packages']) - len(archived)} active, {len(archived)} archived{latest}")
     elif "packages" in result:
         for entry in result["packages"]:
             print(f"{entry['slug']}: {entry['tasks']['checked']}/{entry['tasks']['total']} tasks; {entry['branch']}")
@@ -201,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
                 print("spec: a legacy Spec Git hook could not be retired; run spec.py doctor", file=sys.stderr)
         if args.command == "list":
             emit(args, {"packages": package.inventory(root)})
+            return 0
+        if args.command == "status":
+            emit(args, dict(route.status_card(root), packages=package.inventory(root)))
             return 0
         recover = False
         if args.command == "push":

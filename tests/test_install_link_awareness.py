@@ -108,11 +108,29 @@ def test_preview_reports_already_current_for_symlinked_host(tmp_path):
 
 
 @requires_bash
-def test_dangling_symlink_still_refused(tmp_path):
+def test_dangling_symlink_resolving_to_entity_is_adopted(tmp_path):
+    """A link that dangles at seed time but resolves to the entity once the
+    entity host installs is adopted: the entity exists and the link already
+    delivers it. Dangling at install time (nothing behind it) still refuses —
+    see test_dangling_symlink_still_refused_with_no_entity."""
     home = tmp_path / "home"
     home.mkdir()
     codex_target(home).parent.mkdir(parents=True)
     codex_target(home).symlink_to(home / ".claude" / "skills" / "spec")
+
+    result = run_installer(home)
+
+    assert result.returncode == 0, result.stderr
+    assert codex_target(home).is_symlink()
+    assert codex_target(home).resolve() == claude_target(home).resolve()
+
+
+@requires_bash
+def test_dangling_symlink_still_refused_with_no_entity(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    codex_target(home).parent.mkdir(parents=True)
+    codex_target(home).symlink_to(home / "nowhere" / "spec")
 
     refused = run_installer(home)
 
