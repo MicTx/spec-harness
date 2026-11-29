@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import os
 import re
@@ -33,6 +32,7 @@ from package import (
     parse_forks,
     parse_tasks,
     path_matches,
+    primary_root,
     read_package,
     repair_origin,
     require_execution_started,
@@ -105,7 +105,7 @@ def _scope_covers(pattern: str, scopes: list[str]) -> bool:
 def _component_covers(scope: str, boundary: str) -> bool:
     if scope == boundary or scope == "*":
         return True
-    return not any(char in boundary for char in "*?[") and bool(fnmatch.fnmatchcase(boundary, scope))
+    return not any(char in boundary for char in "*?[") and Path(boundary).match(scope)
 
 
 def _normalise_command_path(token: str) -> str:
@@ -216,7 +216,7 @@ def lint(
                     "Name the archived package this repair refers to.",
                 )
             )
-        elif not SLUG_RE.fullmatch(origin) or not (specs_root(root) / "archive" / origin).is_dir():
+        elif not SLUG_RE.fullmatch(origin) or not (specs_root(primary_root(root)) / "archive" / origin).is_dir():
             gaps.append(
                 _gap(
                     "PLAN-004",

@@ -186,6 +186,65 @@ def point_at_entity(link: Path, entity: Path) -> None:
     link.symlink_to(entity, target_is_directory=True)
 
 
+def magpie_layout(tmp_path: Path, hosts: list[str]) -> tuple[Path, Path]:
+    """Seed one real install, relocate it to a library entity, fan links out."""
+    import shutil
+
+    home = tmp_path / "home"
+    home.mkdir()
+    entity = tmp_path / "magpie" / "library" / "skills" / "spec"
+    assert run_installer(home, {"INSTALL_HOSTS": "claude,pi"}).returncode == 0
+    entity.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(claude_target(home)), str(entity))
+    for host in hosts:
+        point_at_entity(
+            home / ".pi" / "agent" / "skills" / "spec" if host == "pi" else home / f".{host}" / "skills" / "spec",
+            entity,
+        )
+    return home, entity
+
+
+@requires_bash
+def test_second_install_adopts_host_links_that_already_point_at_the_entity(tmp_path):
+    """The real Magpie layout: every host link already resolves to the entity,
+    which lives outside any host's skills root. The second run must adopt each
+    link (not back it up, not refuse it) and leave it resolving to the entity."""
+    home, entity = magpie_layout(tmp_path, ["claude", "pi", "codex"])
+
+    second = run_installer(home, {"INSTALL_HOSTS": "claude,pi,codex"})
+
+    assert second.returncode == 0, second.stderr
+    assert "refusing to use symlink" not in second.stderr
+    for host in ("claude", "pi", "codex"):
+        link = home / (".pi/agent" if host == "pi" else f".{host}") / "skills" / "spec"
+        assert link.is_symlink(), host
+        assert link.resolve() == entity.resolve(), host
+    assert (entity / "scripts" / "spec.py").is_file()
+    # The entity itself is upgraded (so a prior copy is backed up), but a host
+    # link that already points at it is adopted in place, never backed up.
+    backups = home / ".spec-skill-backups"
+    assert not (backups / ".pi-agent-skills").exists()
+    assert not (backups / ".codex-skills").exists()
+
+
+@requires_bash
+def test_second_install_refuses_a_foreign_link_next_to_an_entity(tmp_path):
+    """Adoption is keyed on the link resolving to *the* entity, not on any link."""
+    import shutil
+
+    home, entity = magpie_layout(tmp_path, ["claude"])
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(entity, elsewhere)
+    point_at_entity(codex_target(home), elsewhere)
+    (elsewhere / ".spec-skill-install").unlink()
+
+    refused = run_installer(home, {"INSTALL_HOSTS": "claude,codex"})
+
+    assert refused.returncode != 0
+    assert "symlink" in refused.stderr or "Refusing" in refused.stderr
+    assert codex_target(home).is_symlink()
+
+
 @requires_bash
 def test_preview_matches_real_install_on_fanout_links(tmp_path):
     """DRY_RUN must reach the same verdict as a real install for every host."""

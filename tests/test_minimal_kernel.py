@@ -75,6 +75,32 @@ def test_repair_of_metadata_uses_the_standard_plan(tmp_path):
     assert archive.is_dir()
 
 
+def test_repair_of_resolves_from_the_primary_checkout_inside_a_worktree(tmp_path):
+    """plan-go moves the package into its linked worktree before the recording
+    lint; the archived origin lives only in the primary checkout, so the probe
+    must resolve through primary_root or every repair on main would fail."""
+    repo(tmp_path)
+    origin = "2026-01-01_old-fix"
+    origin_dir = tmp_path / ".spec" / "specs" / "archive" / origin
+    origin_dir.mkdir(parents=True)
+    (origin_dir / "spec.md").write_text("# old\n<!-- spec-format: 3 -->\n", encoding="utf-8")
+    (origin_dir / "tasks.md").write_text("", encoding="utf-8")
+    # Bind the package to main so plan-go takes the protected-branch path.
+    directory = make_package(tmp_path)
+    spec = directory / "spec.md"
+    spec.write_text(spec.read_text().replace("## Goal\n", f"## Goal\n- kind: repair\n- repair-of: {origin}\n"))
+    spec.write_text(spec.read_text().split("## Binding")[0].rstrip() + "\n", encoding="utf-8")
+    git(tmp_path, "checkout", "main")
+    git(tmp_path, "branch", "-D", f"spec/{SLUG}")
+
+    assert cli(tmp_path, "--slug", SLUG, "plan-lint", "--static").returncode == 0
+    assert cli(tmp_path, "--slug", SLUG, "plan-go").returncode == 0
+
+    worktree = tmp_path / ".spec" / "worktrees" / SLUG
+    assert (worktree / ".spec" / "specs" / SLUG / "spec.md").is_file()
+    assert not (worktree / ".spec" / "specs" / "archive").exists()
+
+
 @pytest.mark.parametrize("flag", ("--suggest", "--append", "--tdd"))
 def test_retired_flags_are_absent_from_help(flag):
     result = subprocess.run(

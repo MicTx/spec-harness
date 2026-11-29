@@ -177,10 +177,12 @@ cleanup_temp() {
 
 abs_path() {
   local path="$1"
+  # Physical: `cd dir && pwd` yields the logical path, so a host link that
+  # already points at the install entity would never compare equal to it.
   if [ -d "$path" ]; then
-    (cd "$path" && pwd)
+    (cd "$path" && pwd -P)
   else
-    (cd "$(dirname "$path")" && printf '%s/%s\n' "$(pwd)" "$(basename "$path")")
+    (cd "$(dirname "$path")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$path")")
   fi
 }
 
@@ -624,10 +626,20 @@ resolve_install_entity() {
 # shared install entity. Used by backup_existing to adopt such a link instead
 # of backing it up; dangling, chained and foreign links stay strict.
 adopted_link() {
+  local link="$1" target
   [ -n "${INSTALL_ENTITY:-}" ] || return 1
-  [ -L "$1" ] || return 1
-  [ -e "$1" ] || return 1
-  [ "$(abs_path "$1")" = "$INSTALL_ENTITY" ] || return 1
+  [ -L "$link" ] || return 1
+  [ -e "$link" ] || return 1
+  # Single hop only: the link's own target must *be* the entity directory. A
+  # chain (link -> link -> entity) resolves to the entity physically but is
+  # still refused by ensure_replaceable, as before.
+  target="$(readlink "$link")"
+  case "$target" in
+    /*) ;;
+    *) target="$(cd "$(dirname "$link")" && cd "$(dirname "$target")" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$(basename "$target")")" || return 1 ;;
+  esac
+  [ ! -L "$target" ] || return 1
+  [ "$(abs_path "$target")" = "$INSTALL_ENTITY" ] || return 1
 }
 
 ensure_replaceable() {
