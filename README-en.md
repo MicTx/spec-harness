@@ -15,7 +15,7 @@ Two-phase task packages for AI coding agents: thick planning, silent execution, 
 - [Verify and maintain](#verify-and-maintain)
 - [License](#license)
 
-A package records the goal, scope, acceptance criteria, and executable tasks. After Go, the agent follows task dependencies; recorded verification, not a checkbox or a chat claim, advances the work. `/spec:check` re-verifies the exact delivery tree before archiving.
+A package records the goal, scope, acceptance criteria, and executable tasks. After Go, the agent follows task dependencies; recorded verification, not a checkbox or a chat claim, advances the work. `/spec check` re-verifies the exact delivery tree before archiving.
 
 **Continue on evidence, not a round counter.** Inspired by Loop Transformer research, the agent receives the frozen goal and affected criteria when asked to replan. Replayed callbacks, unchanged candidates, and recurring failures do not by themselves start another turn. This works at the agent execution layer, not inside the model. [How evidence-driven recovery works](docs/loop-continuity.md).
 
@@ -64,23 +64,23 @@ Enable the skill in a project and state the goal:
 /spec Fix the export API permission check for admins and regular users
 ```
 
-Without a bound package, `/spec` enters the `plan` planning flow. A bound package before Go enters `update`, an internal route, not a command. After Go, keep the frozen goal and acceptance, resolve reversible in-scope work, and park decisions that need authorization. UI acceptance uses ordinary tasks and verification commands.
+Without a bound package, `/spec` enters the `plan` planning flow. A bound package before Go enters `update`, an internal route, not a command. Installation registers only the single `/spec` skill entry and sweeps legacy `spec-autorun` and per-stage files. After Go, keep the frozen goal and acceptance, resolve reversible in-scope work, and park decisions that need authorization. Acceptance checks use ordinary tasks and verification commands.
 
-| Command | Purpose |
+| Invocation / Intent | Purpose |
 | --- | --- |
 | `/spec <goal>` | Plan, or continue the package bound to this branch |
+| `/spec plan <goal>` | Explicit planning entry: create or refine the package, lint, resolve forks, `plan-go` |
+| `/spec run [goal]` | Resume a package or verify a small reversible fix in the current checkout without committing |
+| `/spec repair <archived-slug>` | Create an ordinary `kind: repair` package with `repair-of` metadata, then use the standard plan and gate |
+| `/spec check` | Follow the [recovery loop](references/exec.md), then archive and deliver per V4; `--check-only` only diagnoses |
+| `/spec push` | Finish Git delivery after explicit authorization (resolves the archived package bound to the current branch) |
+| `/spec doctor` | Check and repair runtime, host hooks, legacy Git hooks and repository hygiene |
 | `/spec status` | Read-only report of the next action, the latest delivery and the package counts; answers without a bound package |
-| `/spec:plan <goal>` | Explicit planning entry: create or refine the package, lint, resolve forks, `plan-go` |
-| `/spec:run [goal]` | Resume a package or verify a small reversible fix in the current checkout without committing |
-| `/spec:repair <archived-slug>` | Create an ordinary `kind: repair` package with `repair-of` metadata, then use the standard plan and gate |
-| `/spec:check` | Follow the [recovery loop](references/exec.md), then archive and deliver per V4; `--check-only` only diagnoses |
-| `/spec:push` | Finish Git delivery after explicit authorization (resolves the archived package bound to the current branch) |
-| `/spec:doctor` | Check and repair runtime, host hooks and legacy Git hooks |
-| `/spec /purge` | `spec.py purge`: remove evidence records from the Git index, keep local files; `--check` previews |
+| `/spec purge` | `spec.py purge`: remove evidence records from the Git index, keep local files; `--check` previews |
 
 Codex/ZCode may use `$spec`. Small fixes, read-only investigation, and experiments do not need a package.
 
-`python3 scripts/spec.py purge` keeps `.spec` packages, plans, run logs and historical records local while preserving `.spec/architecture` source contracts. Shared Git excludes cover linked worktrees; this repository's `.gitignore` also carries the rules into new clones. File bytes stay unchanged: the command does not commit, push or rewrite past commits. Later `verify` / `done` commits contain source changes only, and local archives are copied to the primary checkout before worktree cleanup. New clones lack machine-local history: historical-only audits explicitly skip missing records, while new deliveries still require the full evidence gate.
+Always-local runtime state (`.spec/worktrees/`, `.spec/cache/`, `.spec/specs/*/state.json`) is hidden automatically in `.git/info/exclude` without editing your repository's `.gitignore`; see [Post-closure hygiene & `.gitignore`](docs/git-hygiene.en.md) for the cleanup matrix and copy-paste `.gitignore` templates. `python3 scripts/spec.py purge` keeps `.spec` packages, plans, run logs and historical records local while preserving `.spec/architecture` source contracts. Shared Git excludes cover linked worktrees; this repository's `.gitignore` also carries the rules into new clones. File bytes stay unchanged: the command does not commit, push or rewrite past commits. Later `verify` / `done` commits contain source changes only, and local archives are copied to the primary checkout before worktree cleanup. New clones lack machine-local history: historical-only audits explicitly skip missing records, while new deliveries still require the full evidence gate.
 
 ## Runtime Payload
 

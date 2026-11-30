@@ -143,7 +143,7 @@ emit_degraded() {
     start|pre_tool) ;;
     *) return 0 ;;
   esac
-  msg="Spec hook degraded: $reason. Run /spec:doctor --fix."
+  msg="Spec hook degraded: $reason. Run /spec doctor --fix."
   case "$host" in
     cursor) return 0 ;;
     opencode|pi|openclaw|hermes)

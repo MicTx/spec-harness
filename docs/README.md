@@ -17,9 +17,11 @@
 ## 我想操作它
 
 - 只读状态：`/spec status` 报告下一步、最近交付与包数量，未绑定包的分支也能用；它不规划、不改文件、不提交。
-- 修复已交付规格：`/spec:repair <归档包>` 创建带 `kind: repair` 与 `repair-of` 元数据的普通 v3 包，再走标准规划和门禁。
+- 修复已交付规格：`/spec repair <归档包>` 创建带 `kind: repair` 与 `repair-of` 元数据的普通 v3 包，再走标准规划和门禁。
 - [Git 工作流（中文）](git-workflow.md)
 - [Git workflow (English)](git-workflow.en.md)
+- [闭包卫生与 `.gitignore` 指南（中文）](git-hygiene.md)：自动清理边界、三层忽略模型与可复制 `.gitignore` 模板。
+- [Post-closure hygiene & `.gitignore` (English)](git-hygiene.en.md): automatic cleanup matrix, three-layer ignore model, and `.gitignore` templates.
 - 根目录 [README（中文）](../README.md)：安装、宿主选择与导出运行时包。
 - Root [README (English)](../README-en.md): installation, host selection, runtime export, and regression commands.
 

@@ -17,9 +17,11 @@ Decide what you want to accomplish first, then pick the one document that does i
 ## I want to operate it
 
 - Read-only state: `/spec status` reports the next action, the latest delivery and the package counts, also on a branch with no bound package; it never plans, edits or commits.
-- Repair a delivered spec: `/spec:repair <archived-slug>` creates a regular v3 package marked with `kind: repair` and `repair-of`, then follows the standard planning and gate.
+- Repair a delivered spec: `/spec repair <archived-slug>` creates a regular v3 package marked with `kind: repair` and `repair-of`, then follows the standard planning and gate.
 - [Git workflow (English)](git-workflow.en.md)
 - [Git 工作流（中文）](git-workflow.md)
+- [Post-closure hygiene & `.gitignore` (English)](git-hygiene.en.md): automatic cleanup matrix, three-layer ignore model, and `.gitignore` templates.
+- [闭包卫生与 `.gitignore` 指南（中文）](git-hygiene.md)：自动清理边界、三层忽略模型与可复制 `.gitignore` 模板。
 - Root [README (English)](../README-en.md): installation, host selection, and runtime export.
 - Root [README（中文）](../README.md)：安装、宿主选择、导出运行时包和回归命令。
 

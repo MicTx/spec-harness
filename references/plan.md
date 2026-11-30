@@ -4,7 +4,7 @@
 
 1. **Recon**: read relevant code, tests, charter and package evidence.
 2. **Intent**: separate the request from the outcome; define goal and scope.
-3. **Charter**: inherit the repository values. Declare only intentional package overrides; Go freezes the effective values without writing `.spec/charter.md`.
+3. **Charter**: inherit the repository values. Declare only intentional overrides in `spec.md`; Go freezes effective values without writing `.spec/charter.md`. Do NOT create `.spec/charter.md` unless asked.
 4. **Plan**: write v3 spec.md/tasks.md and reason backward from failure; use minimal boundaries and ordinary executable criteria.
 5. **Go**: resolve reversible choices and obtain required authority, then run `spec.py plan-go`.
 
@@ -14,7 +14,7 @@ Before asking, resolve from disk evidence first; a card disk evidence can answer
 
 - `plan`: no bound package exists; complete Recon, Intent, Charter and Plan.
 - `update`: a bound package lacks a plan-go baseline; refine Intent and Plan against disk evidence before lint.
-- Before Go, edit only .spec package files; product files stay untouched by agent edits. plan-go records pre-existing dirt: changes inside task boundaries may deliver, others block delivery.
+- Before Go, edit only .spec package files; product files stay untouched by agent edits. `plan-go` fails fast on pre-existing foreign staged paths, and records unstaged prior dirt: changes inside task boundaries may deliver, others block delivery.
 - After plan-go, never reopen planning; use plan-amend for in-charter additions and Parked for irreversible choices.
 
 ## Charter

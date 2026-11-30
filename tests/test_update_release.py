@@ -438,7 +438,7 @@ def test_update_preflights_all_groups_before_changing_any_host(home, release, mo
 def test_custom_root_force_never_overwrites_foreign_command(home, release, monkeypatch, capfd):
     install(home, "claude")
     custom = home / "custom/commands"
-    command = custom / "spec/plan.md"
+    command = custom / "spec.md"
     command.parent.mkdir(parents=True)
     command.write_text("user command\n", encoding="utf-8")
     monkeypatch.setenv("CLAUDE_COMMANDS_DIR", str(custom))

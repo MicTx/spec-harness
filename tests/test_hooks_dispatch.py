@@ -79,15 +79,55 @@ def test_pre_tool_allows_read_only_git_while_a_package_is_active(tmp_path):
     assert not handle("pre_tool", event(tmp_path, command="git log --grep commit")).deny
 
 
-def test_pre_tool_still_blocks_git_after_the_package_is_archived(tmp_path):
+def test_pre_tool_allows_completed_commit_archive_and_blocks_pending_handoff(tmp_path):
     repo(tmp_path)
     started_package(tmp_path)
     assert cli(tmp_path, "verify", "task-value").returncode == 0
     assert cli(tmp_path, "done").returncode == 0
 
-    result = handle("pre_tool", event(tmp_path, command="git push origin delivery"))
+    assert not handle("pre_tool", event(tmp_path, command="git push origin delivery")).deny
+    assert not handle("pre_tool", event(tmp_path, command="git commit -m follow-up")).deny
 
-    assert result.deny and "Spec owns Git" in result.reason
+    archive = next((tmp_path / ".spec" / "specs" / "archive").iterdir())
+    spec_file = archive / "spec.md"
+    spec_file.write_text(
+        spec_file.read_text(encoding="utf-8").replace("V4 finish: commit", "V4 finish: push"), encoding="utf-8"
+    )
+    pending = handle("pre_tool", event(tmp_path, command="git push origin delivery"))
+    assert pending.deny and "Spec owns Git" in pending.reason and "/spec push" in pending.reason
+
+    with (archive / "runs.jsonl").open("a", encoding="utf-8") as handle_file:
+        handle_file.write(json.dumps({"kind": "handoff", "finish": "push"}) + "\n")
+    assert not handle("pre_tool", event(tmp_path, command="git push origin delivery")).deny
+
+
+def test_pre_tool_shell_parser_precision_and_host_fallback(tmp_path, monkeypatch, capsys):
+    repo(tmp_path)
+    started_package(tmp_path)
+    other = tmp_path / "external-repo"
+    other.mkdir()
+    repo(other)
+
+    heredoc_cmd = "cat <<'EOF'\ngit push --no-verify\nEOF"
+    assert not handle("pre_tool", event(tmp_path, command=heredoc_cmd)).deny
+    assert not handle("pre_tool", event(tmp_path, command=f"git -C {other} commit -m other")).deny
+    assert not handle("pre_tool", event(tmp_path, command="git grep --no-verify")).deny
+    assert not handle("pre_tool", event(tmp_path, command='git log -n 1 --pretty="%h"')).deny
+    assert handle("pre_tool", event(tmp_path, command="echo ok\ngit commit -m x")).deny
+
+    bypass_flag = handle("pre_tool", event(tmp_path, command="git commit -- -n"))
+    assert bypass_flag.deny and "Spec owns Git" in bypass_flag.reason
+    msg_dash_n = handle("pre_tool", event(tmp_path, command='git commit -m "-normalise"'))
+    assert msg_dash_n.deny and "Spec owns Git" in msg_dash_n.reason
+
+    def boom(_command, **_kwargs):
+        raise ValueError("lex boom")
+
+    monkeypatch.setattr("spec_hook._git_invocations", boom)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"cwd": str(tmp_path), "command": "git push origin main"})))
+    assert main(["--host", "cursor", "pre_tool"]) == 0
+    cursor_out = json.loads(capsys.readouterr().out)
+    assert cursor_out["permission"] == "deny"
 
 
 def test_start_injection_and_removed_post_edit(tmp_path):

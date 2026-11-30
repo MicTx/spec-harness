@@ -10,40 +10,40 @@ description: >-
 
 Update a stable install: `spec-harness update` (`--check` to inspect; fallback: `~/.local/bin/spec-harness`). It installs releases, not `main`.
 
-A v3 package holds `spec.md`, `tasks.md`, and evidence under `.spec/specs/YYYY-MM-DD_slug/`; it is the source of truth. The Python CLI prints concise cards by default; use `--json` for machine-readable output.
+A v3 package stores `spec.md`, `tasks.md`, and `runs.jsonl` under `.spec/specs/YYYY-MM-DD_slug/`. Run the CLI via `python3 <skill-dir>/scripts/spec.py` (or `python3 scripts/spec.py` in-repo); add `--json` for machine output.
 
 ## Two Phases
 
-`/spec` routes an unbound goal to `plan`, a bound package to `update`. Plan backward from failure, then `plan-go`. For a small reversible goal on a clean checkout, `/spec:run <goal>` uses the [two-call in-place quick path](references/exec.md); otherwise follow the ready DAG.
+`/spec` routes an unbound goal to `plan` (or the [two-call quick path](references/exec.md) for a small reversible goal on a clean checkout), an unfrozen bound package to `update`, and a frozen bound package to execution. Plan backward from failure, then `plan-go`.
 
-No session brief: run `python3 scripts/spec.py next`. On fresh failure evidence, replan the next step within the frozen goal and acceptance. Stop does not count rounds or resume from repeats; see [recovery](references/exec.md#delivery-recovery).
+No session brief: run `python3 <skill-dir>/scripts/spec.py next`. On fresh failure evidence, replan within the frozen goal and acceptance. Stop uses verified checkpoints and unseen blockers; see [recovery](references/exec.md#delivery-recovery).
 
 ## Autonomy Contract
 
-The user is the last resort, not the first; climb the ladder: resolve from repository evidence and frozen policy, then decide reversible in-scope work yourself. Only irreversible or unauthorized work reaches the user, at most four cards, once per package. Re-asking what evidence already answers is a violation. Do not assign the user a repair; stop at `delivered`, `parked-only`, or `stalled`.
+The user is the last resort, not the first; climb the ladder: resolve from repository evidence and frozen policy, then decide reversible in-scope work yourself. Park irreversible or unauthorized work, at most four cards, once per package. Re-asking what evidence already answers is a violation. Do not assign the user a repair; stop at `delivered`, `parked-only`, or `stalled`.
 
 ## Hard Rules
 
-1. Each machine task has `id`, path-glob `boundary` and backticked `verify`; `expect` optionally runs a planning probe. Only recorded checkpoints advance the standard DAG.
-2. Before `plan-go`, edit only `.spec/` package files. `plan-go` records prior dirt; boundary-inside changes deliver, outside changes block.
-3. Commits, archive, merge, and push are harness actions; an active/archived package rejects direct Git commit/push and hook bypasses (`--no-verify`, `-n`, hooks-path).
-4. Standard `plan-go` binds one non-protected branch, using an isolated worktree on protected branches. Eligible quick work stays in the current checkout, is verified in place, and never stages, commits or pushes. Never overwrite or stash user changes.
-5. Boundary edits require a matching task or planned amendment. Audit Bash changes from the final diff.
-6. Irreversible forks require `by: user <reference>`. New dependencies and compatibility breaks require charter authority.
-7. `check` preflights the gate, runs each distinct frozen verify once on the final product tree, then archives and applies V4. `--check-only` never verifies or delivers. Follow the [recovery loop](references/exec.md); acceptance stays in ordinary declared criteria and verification.
+1. Tasks require `id`, path-glob `boundary`, and backticked `verify`; optional `expect` runs a planning probe. Only recorded checkpoints advance the DAG.
+2. Before `plan-go`, edit only `.spec/`. `plan-go` fails fast on pre-existing foreign staged paths; unstaged dirt inside boundaries may deliver, outside blocks.
+3. Spec owns commit, archive, merge, and push; active or pending-handoff archived packages reject direct Git commit/push and hook bypasses (`--no-verify`, `-n`, `hooksPath`).
+4. Standard `plan-go` binds a non-protected branch (worktree from protected branches). Quick fixes verify in place and never commit or push. Never stash user changes.
+5. Boundary edits require a matching task or `plan-amend`; audit Bash diffs before verify.
+6. Irreversible forks require `by: user <reference>`. New dependencies and compatibility breaks need charter authority.
+7. `check` preflights the gate, re-verifies distinct frozen commands on the candidate tree, archives, and applies V4 (`--check-only` never verifies/delivers).
 
-## Commands
+## Entry & Sub-Intents
 
-| User command | Purpose |
+| Invocation | Intent |
 | --- | --- |
-| `/spec <goal>` | Plan when no package is bound; otherwise continue execution |
-| `/spec status` | Read-only `spec.py status`: next action, latest archive and package counts; answers where `next` has no bound package |
-| `/spec:plan <goal>` | Create or refine the package: lint, forks, `plan-go` |
-| `/spec:run [goal]` | Resume a package or run a small goal in the current checkout |
-| `/spec:repair <slug>` | Create a regular v3 package with `kind: repair` and `repair-of` metadata, then follow the standard plan and gate |
-| `/spec:check` | Repair and recheck before delivery; park only decisions requiring authority |
-| `/spec:push` | Authorized finish: merge and push the archived package on this branch |
-| `/spec:doctor` | Check or repair runtime, session hooks and legacy Git hooks |
-| `/spec /purge` | `spec.py purge`: keep records local; no commit/push |
+| `/spec <goal>` | Plan when unbound; otherwise continue bound package |
+| `/spec plan <goal>` | Create or refine package: lint, forks, `plan-go` |
+| `/spec run [goal]` | Resume bound package or run small goal on quick path |
+| `/spec repair <slug>` | Create regular v3 repair package (`kind: repair`, `repair-of`) |
+| `/spec check` | Verify candidate tree, repair in scope, archive and deliver (`--check-only` diagnoses) |
+| `/spec push` | Complete authorized V4 `merge`/`push` handoff on this branch |
+| `/spec doctor` | Check or repair runtime, session hooks, legacy Git hooks, and hygiene |
+| `/spec status` | Read-only `spec.py status`: next action, archive, and counts |
+| `/spec purge` | `spec.py purge`: unstage `.spec` records, keep local files |
 
 Planning: [plan](references/plan.md). Execution: [exec](references/exec.md). Format: [format](references/format.md). Philosophy: [philosophy](references/philosophy.md). Git: [git](references/git.md).

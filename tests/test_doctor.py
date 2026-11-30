@@ -97,3 +97,108 @@ def test_doctor_detect_hosts_limits_default_scope_to_present_hosts(tmp_path, mon
     # Once codex dir exists, only codex is detected by default.
     (tmp_path / ".codex").mkdir()
     assert doctor.detect_hosts(home=tmp_path) == ["codex"]
+
+
+def test_doctor_hygiene_audits_and_safely_fixes_repo_leftovers(tmp_path):
+    import shutil
+    import subprocess
+
+    from tests.v3_support import git, repo
+
+    repo(tmp_path)
+    git(tmp_path, "checkout", "main")
+    gitignore_before = (tmp_path / ".gitignore").read_bytes()
+
+    # Create a Spec repo layout with all 5 hygiene issues.
+    (tmp_path / ".spec" / "specs" / "2026-11-30_live").mkdir(parents=True)
+    quick_archive = tmp_path / ".spec" / "specs" / "archive" / "2026-11-30_quick-keep"
+    quick_archive.mkdir(parents=True)
+    (quick_archive / "spec.md").write_text(
+        "# Quick\n<!-- spec-format: 3 -->\n## Goal\n- kind: quick\n", encoding="utf-8"
+    )
+
+    # 1. Missing runtime ignores + 2. Stale quick-active exclude (and one live exclude to keep).
+    exclude = tmp_path / ".git" / "info" / "exclude"
+    exclude.write_text("/.spec/specs/2026-11-30_quick-old/\n/.spec/specs/2026-11-30_live/\n", encoding="utf-8")
+
+    # 3. Clean unlocked merged worktree (simulating external PR merge of V4=commit branch).
+    merged_wt = tmp_path / ".spec" / "worktrees" / "2026-11-30_merged"
+    git(tmp_path, "worktree", "add", str(merged_wt), "-b", "spec/2026-11-30_merged")
+    (merged_wt / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    git(merged_wt, "add", "app.py")
+    git(merged_wt, "commit", "-qm", "deliver feature")
+    git(tmp_path, "merge", "--no-ff", "-qm", "Merge PR", "spec/2026-11-30_merged")
+
+    # 4. Prunable worktree (directory deleted manually).
+    ghost_wt = tmp_path / ".spec" / "worktrees" / "2026-11-30_ghost"
+    git(tmp_path, "worktree", "add", str(ghost_wt), "-b", "spec/2026-11-30_ghost")
+    shutil.rmtree(ghost_wt)
+
+    # 5. Orphan standard freeze sentinel + quick archive receipt to preserve.
+    freezes = tmp_path / ".git" / "spec-freezes"
+    freezes.mkdir(parents=True)
+    orphan_freeze = freezes / "2026-11-30_old-std"
+    orphan_freeze.write_text("deadbeef\n", encoding="utf-8")
+    quick_freeze = freezes / "2026-11-30_quick-keep"
+    quick_freeze.write_text("aaa\nbbb\n", encoding="utf-8")
+
+    report = doctor.check(tmp_path, [], fix=False)
+    assert report["passed"] is False
+    h = report["hygiene"]
+    assert h["applicable"] is True and h["clean"] is False
+    assert "/.spec/worktrees/" in h["missing_runtime_ignores"]
+    assert "/.spec/specs/*/state.json" in h["missing_runtime_ignores"]
+    assert h["stale_quick_excludes"] == ["/.spec/specs/2026-11-30_quick-old/"]
+    assert len(h["prunable_worktrees"]) == 1
+    assert [Path(p).resolve() for p in h["stale_worktrees"]] == [merged_wt.resolve()]
+    assert h["stale_freezes"] == ["2026-11-30_old-std"]
+
+    fixed = doctor.check(tmp_path, [], fix=True)
+    assert fixed["passed"] is True
+    assert fixed["hygiene"]["clean"] is True
+    assert (tmp_path / ".gitignore").read_bytes() == gitignore_before
+    excl_lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert "/.spec/specs/2026-11-30_quick-old/" not in excl_lines
+    assert "/.spec/specs/2026-11-30_live/" in excl_lines
+    assert "/.spec/worktrees/" in excl_lines
+    assert not merged_wt.exists()
+    assert not orphan_freeze.exists()
+    assert quick_freeze.is_file()
+    branches = subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "--list", "spec/2026-11-30_merged"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert branches == ""
+
+
+def test_doctor_hygiene_preserves_dirty_unmerged_and_locked_worktrees(tmp_path):
+    import local_evidence
+
+    from tests.v3_support import git, repo
+
+    repo(tmp_path)
+    git(tmp_path, "checkout", "main")
+    local_evidence.ensure_runtime_ignores(tmp_path)
+
+    dirty_wt = tmp_path / ".spec" / "worktrees" / "2026-11-30_dirty"
+    git(tmp_path, "worktree", "add", str(dirty_wt), "-b", "spec/2026-11-30_dirty")
+    (dirty_wt / "user-notes.txt").write_text("keep\n", encoding="utf-8")
+
+    locked_wt = tmp_path / ".spec" / "worktrees" / "2026-11-30_locked"
+    git(tmp_path, "worktree", "add", str(locked_wt), "-b", "spec/2026-11-30_locked")
+    git(tmp_path, "worktree", "lock", str(locked_wt))
+
+    unmerged_wt = tmp_path / ".spec" / "worktrees" / "2026-11-30_unmerged"
+    git(tmp_path, "worktree", "add", str(unmerged_wt), "-b", "spec/2026-11-30_unmerged")
+    (unmerged_wt / "app.py").write_text("VALUE = 99\n", encoding="utf-8")
+    git(unmerged_wt, "add", "app.py")
+    git(unmerged_wt, "commit", "-qm", "unmerged work")
+
+    result = doctor.check(tmp_path, [], fix=True)
+    assert result["passed"] is True
+    assert result["hygiene"]["stale_worktrees"] == []
+    assert dirty_wt.is_dir() and (dirty_wt / "user-notes.txt").is_file()
+    assert locked_wt.is_dir()
+    assert unmerged_wt.is_dir()

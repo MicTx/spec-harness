@@ -15,7 +15,7 @@
 - [验证与维护](#验证与维护)
 - [许可协议](#许可协议)
 
-任务包写清目标、范围、验收和可执行任务。Go 之后，智能体按依赖推进：真正跑过的验证才能推进任务，手工勾选或口头声称通过都不算。`/spec:check` 在实际要交付的代码树上复验，再归档。
+任务包写清目标、范围、验收和可执行任务。Go 之后，智能体按依赖推进：真正跑过的验证才能推进任务，手工勾选或口头声称通过都不算。`/spec check` 在实际要交付的代码树上复验，再归档。
 
 **续跑看证据，不数轮数。** 受 Loop Transformer 启发，换策略时重新带上冻结的目标和受影响的验收条件。重复回调、候选没变或失败再次出现时，不会仅凭这些信号开启下一轮。这是智能体执行层的机制，不是替换或训练模型。[了解按证据续跑](docs/loop-continuity.zh.md)。
 
@@ -64,23 +64,23 @@ spec-harness --version        # 查看各宿主已安装版本
 /spec 修复导出 API 的权限校验，覆盖管理员与普通用户
 ```
 
-没有活动包时 `/spec` 进入 `plan` 规划流；已绑定但未 Go 的包进入 `update` 规划流（内部路由，不是命令）。Go 后保留冻结目标与验收。范围内的可逆事项由智能体处理，需要授权的事项停泊，独立任务继续。界面验收也使用普通任务和验证命令。
+没有活动包时 `/spec` 进入 `plan` 规划流；已绑定但未 Go 的包进入 `update` 规划流（内部路由，不是命令）。安装只注册单一 `/spec` 技能入口并清理历史 `spec-autorun` 与分阶段别名。Go 后保留冻结目标与验收，范围内的可逆事项由智能体处理，需要授权的事项停泊，独立任务继续；界面验收使用普通任务和验证命令。
 
-| 命令 | 用途 |
+| 用法 / 子意图 | 用途 |
 | --- | --- |
-| `/spec <目标>` | 规划新包，或续跑当前分支绑定的包 |
+| `/spec <目标>` | 无绑定包时规划，否则继续当前分支绑定的包 |
+| `/spec plan <目标>` | 显式规划入口：创建或修订任务包，lint、定岔、`plan-go` |
+| `/spec run [目标]` | 继续绑定包；小型可逆修复可在当前检出原地验证，不自动提交 |
+| `/spec repair <归档包>` | 以 `kind: repair` 和 `repair-of` 元数据创建普通修复包，再走标准规划与门禁 |
+| `/spec check` | 按[恢复循环](references/exec.md)自行修复和复验，通过后归档并按 V4 交付；`--check-only` 仅诊断 |
+| `/spec push` | 用户明确授权后完成 Git 交付（按当前分支解析已归档包） |
+| `/spec doctor` | 检查并修复运行时、宿主 hook、旧版 Git hook 与仓库卫生（残留 worktree/忽略规则/freeze） |
 | `/spec status` | 只读状态报告：下一步、最近交付与包数量；未绑定包的分支也能回答 |
-| `/spec:plan <目标>` | 显式规划入口：创建或修订任务包，lint、定岔、`plan-go` |
-| `/spec:run [目标]` | 继续绑定包；小型可逆修复可在当前检出原地验证，不自动提交 |
-| `/spec:repair <归档包>` | 以 `kind: repair` 和 `repair-of` 元数据创建普通修复包，再走标准规划与门禁 |
-| `/spec:check` | 按[恢复循环](references/exec.md)自行修复和复验，通过后归档并按 V4 交付；`--check-only` 仅诊断 |
-| `/spec:push` | 用户明确授权后完成 Git 交付（按当前分支解析已归档包） |
-| `/spec:doctor` | 检查并修复运行时、宿主 hook 与旧版 Git hook |
-| `/spec /purge` | `spec.py purge`：证据记录退出 Git 索引，原文件留本地；`--check` 仅预览 |
+| `/spec purge` | `spec.py purge`：证据记录退出 Git 索引，原文件留本地；`--check` 仅预览 |
 
 Codex/ZCode 可写 `$spec`。小修、只读调查和一次性实验不必建包。
 
-`python3 scripts/spec.py purge` 将 `.spec` 的任务包、规划、运行日志和历史记录切为本地证据，保留 `.spec/architecture` 源码契约。共享 Git exclude 覆盖 linked worktree；本仓库的 `.gitignore` 同时让新克隆继承规则。原文件字节保持不变，命令不提交、不推送，也不改写旧提交历史。后续 `verify` / `done` 只提交源码，本地归档在 worktree 清理前保存到主工作树。新克隆没有本机历史证据：历史专项审计显式跳过，新交付仍须通过完整证据门禁。
+运行态临时文件（`.spec/worktrees/`、`.spec/cache/`、`.spec/specs/*/state.json`）由 Harness 自动写入 `.git/info/exclude`，绝不自动修改项目 `.gitignore`；闭包后自动清扫与两套 `.gitignore` 模板详见[闭包卫生与 `.gitignore` 指南](docs/git-hygiene.md)。`python3 scripts/spec.py purge` 将 `.spec` 的任务包、规划、运行日志和历史记录切为本地证据，保留 `.spec/architecture` 源码契约。共享 Git exclude 覆盖 linked worktree；本仓库的 `.gitignore` 同时让新克隆继承规则。原文件字节保持不变，命令不提交、不推送，也不改写旧提交历史。后续 `verify` / `done` 只提交源码，本地归档在 worktree 清理前保存到主工作树。新克隆没有本机历史证据：历史专项审计显式跳过，新交付仍须通过完整证据门禁。
 
 ## 运行时载荷
 

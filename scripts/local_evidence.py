@@ -1,16 +1,13 @@
-"""Local-only Spec records: index removal preserves files and never publishes.
-
-The policy excludes harness records, not `.spec/architecture` source contracts.
-Git's shared info/exclude and a local marker cover linked worktrees; a project
-.gitignore with the same rules carries the policy to subsequent clones.
-"""
+"""Local-only Spec records, always-local runtime ignores, and repository hygiene checks."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 import gitx
@@ -22,6 +19,9 @@ EVIDENCE_FILES = ("charter.md",)
 SCOPES = tuple(f".spec/{name}" for name in (*EVIDENCE_DIRS, *EVIDENCE_FILES))
 IGNORE_RULES = tuple(f"/.spec/{name}/" for name in EVIDENCE_DIRS) + tuple(f"/.spec/{name}" for name in EVIDENCE_FILES)
 EXCLUDE_HEADER = "# Spec Harness local evidence (files stay on disk; architecture stays tracked)"
+RUNTIME_IGNORE_RULES = ("/.spec/worktrees/", "/.spec/cache/", "/.spec/specs/*/state.json")
+RUNTIME_EXCLUDE_HEADER = "# Spec Harness runtime state (always local; never committed)"
+_QUICK_RULE_RE = re.compile(r"^/\.spec/specs/([^/]+)/$")
 
 
 def is_evidence_path(path: str) -> bool:
@@ -29,114 +29,121 @@ def is_evidence_path(path: str) -> bool:
 
 
 def _common_dir(root: Path) -> Path | None:
-    result = gitx.git(root, "rev-parse", "--git-common-dir", check=False)
-    if result.returncode != 0 or not result.stdout.strip():
+    if not (raw := gitx.git(root, "rev-parse", "--git-common-dir", check=False).stdout.strip()):
         return None
-    path = Path(result.stdout.strip())
-    return (path if path.is_absolute() else root / path).resolve()
+    p = Path(raw)
+    return (p if p.is_absolute() else root / p).resolve()
 
 
 def marker_path(root: Path) -> Path | None:
-    common = _common_dir(root)
-    return common / MARKER_NAME if common is not None else None
+    return (c / MARKER_NAME) if (c := _common_dir(root)) is not None else None
 
 
 def is_local(root: Path) -> bool:
     """Read policy without creating state, including on a fresh clone."""
-    marker = marker_path(root)
-    if marker is None:
+    if (marker := marker_path(root)) is None:
         return False
     if marker.is_symlink():
         raise ValueError(f"local evidence marker must be a regular file: {marker}")
     if marker.is_file():
-        data = json.loads(marker.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("version") != 1:
+        if not isinstance(data := json.loads(marker.read_text("utf-8")), dict) or data.get("version") != 1:
             raise ValueError(f"invalid local evidence marker: {marker}")
         return True
-    result = gitx.git(root, "check-ignore", "--no-index", "-q", "--", ".spec/specs/", check=False)
-    if result.returncode not in (0, 1):
-        raise ValueError(result.stderr.strip() or "Git ignore lookup failed")
-    return result.returncode == 0
+    res = gitx.git(root, "check-ignore", "--no-index", "-q", "--", ".spec/specs/", check=False)
+    if res.returncode not in (0, 1):
+        raise ValueError(res.stderr.strip() or "Git ignore lookup failed")
+    return res.returncode == 0
+
+
+def _escape_slug(slug: str) -> str:
+    return "".join(f"[{c}]" if c in "!#[]*?\\" else c for c in slug)
+
+
+def _edit_exclude(root: Path, add: tuple[str, ...] = (), drop: set[str] = set(), *, err: str = "") -> list[str]:
+    if (common := _common_dir(root)) is None:
+        if err:
+            raise ValueError(err)
+        return []
+    exclude = common / "info/exclude"
+    if exclude.is_symlink() or exclude.parent.is_symlink():
+        raise ValueError("Git exclude file or directory must not be symlinked")
+    original = exclude.read_text("utf-8") if exclude.exists() else ""
+    lines = original.splitlines()
+    if drop:
+        kept = [ln for ln in lines if ln not in drop]
+        if len(kept) != len(lines):
+            exclude.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
+        return [ln for ln in lines if ln in drop]
+    if missing := [ln for ln in add if ln not in lines]:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        prefix = "\n" if original and not original.endswith("\n") else ""
+        exclude.write_text(original + prefix + "\n".join(missing) + "\n", encoding="utf-8")
+    return missing
+
+
+def ensure_runtime_ignores(root: Path) -> list[str]:
+    """Hide always-local Spec runtime files in shared info/exclude without touching .gitignore."""
+    with suppress(OSError):
+        return _edit_exclude(root, add=(RUNTIME_EXCLUDE_HEADER, *RUNTIME_IGNORE_RULES))
+    return []
+
+
+def prune_quick_exclude(root: Path, slug: str) -> bool:
+    return bool(_edit_exclude(root, drop={f"/.spec/specs/{_escape_slug(slug)}/"}))
 
 
 def ignore_package(root: Path, slug: str) -> None:
     """Exclude only this worktree delivery, without changing repository evidence policy."""
-    common = _common_dir(root)
-    if common is None:
-        raise ValueError("quick delivery requires Git metadata")
-    exclude = common / "info" / "exclude"
-    if exclude.is_symlink() or exclude.parent.is_symlink():
-        raise ValueError("Git exclude file or directory must not be symlinked")
-    paths = (f".spec/specs/{slug}", f".spec/specs/archive/{slug}")
-    safe_slug = "".join(f"[{char}]" if char in "!#[]*?\\" else char for char in slug)
-    rules = (f"/.spec/specs/{safe_slug}/", f"/.spec/specs/archive/{safe_slug}/")
-    original = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-    missing = [rule for rule in rules if rule not in original.splitlines()]
-    if missing:
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with exclude.open("a", encoding="utf-8") as stream:
-            stream.write(("\n" if original and not original.endswith("\n") else "") + "\n".join(missing) + "\n")
-    for path in paths:
+    safe = _escape_slug(slug)
+    rules = () if is_local(root) else (f"/.spec/specs/{safe}/", f"/.spec/specs/archive/{safe}/")
+    _edit_exclude(root, add=rules, err="quick delivery requires Git metadata")
+    for path in (f".spec/specs/{slug}", f".spec/specs/archive/{slug}"):
         if gitx.git(root, "check-ignore", "--no-index", "-q", f"{path}/spec.md", check=False).returncode != 0:
             raise ValueError("project ignore rules would expose quick evidence; use a standard package")
 
 
 def ensure(root: Path) -> None:
     """Install shared local rules; leave repository and unrelated excludes alone."""
-    common = _common_dir(root)
-    if common is None:
+    if (common := _common_dir(root)) is None:
         raise ValueError("purge requires a Git worktree")
-    marker = common / MARKER_NAME
-    exclude = common / "info" / "exclude"
-    if marker.is_symlink() or exclude.is_symlink() or exclude.parent.is_symlink():
+    if (marker := common / MARKER_NAME).is_symlink():
         raise ValueError("local evidence metadata must not be symlinked")
-    original = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-    lines = original.splitlines()
-    missing = [line for line in (EXCLUDE_HEADER, *IGNORE_RULES) if line not in lines]
-    if missing:
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with exclude.open("a", encoding="utf-8") as stream:
-            if original and not original.endswith("\n"):
-                stream.write("\n")
-            stream.write("\n".join(missing) + "\n")
+    _edit_exclude(root, add=(EXCLUDE_HEADER, *IGNORE_RULES, RUNTIME_EXCLUDE_HEADER, *RUNTIME_IGNORE_RULES), err="x")
     content = json.dumps({"version": 1, "paths": list(SCOPES)}, indent=2) + "\n"
     if not marker.exists() or marker.read_text(encoding="utf-8") != content:
         marker.write_text(content, encoding="utf-8")
 
 
 def _files(root: Path) -> list[Path]:
-    files = []
     if (root / ".spec").is_symlink():
         raise ValueError(".spec must not be a symlink")
-    for scope in SCOPES:
-        base = root / scope
+    files = []
+    for base in (root / scope for scope in SCOPES):
         if base.is_symlink() or base.is_file():
             files.append(base)
         elif base.is_dir():
-            for parent, directories, names in os.walk(base, followlinks=False):
-                files.extend(Path(parent) / name for name in names)
-                files.extend(Path(parent) / name for name in directories if (Path(parent) / name).is_symlink())
+            for p, dirs, names in os.walk(base, followlinks=False):
+                files.extend(Path(p) / n for n in names + [d for d in dirs if (Path(p) / d).is_symlink()])
     return files
 
 
 def _tracked(root: Path) -> list[str]:
-    names = gitx.git(root, "ls-files", "-z", "--", *SCOPES, text=False).stdout
-    return [os.fsdecode(item) for item in names.split(b"\0") if item]
+    return [
+        os.fsdecode(i) for i in gitx.git(root, "ls-files", "-z", "--", *SCOPES, text=False).stdout.split(b"\0") if i
+    ]
 
 
 def untrack(root: Path) -> int:
     """Retire index entries, never force away staged content or remove files."""
-    before = _tracked(root)
-    if not before:
+    if not (before := _tracked(root)):
         return 0
-    missing = [name for name in before if not os.path.lexists(root / name)]
-    if missing:
+    if missing := [n for n in before if not os.path.lexists(root / n)]:
         raise ValueError("restore missing evidence before purge: " + ", ".join(missing[:5]))
-    result = gitx.git(root, "rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", *SCOPES, check=False)
-    if result.returncode != 0:
-        raise ValueError("evidence index removal failed: " + result.stderr.strip())
-    remaining = _tracked(root)
-    if remaining:
+    if (
+        res := gitx.git(root, "rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", *SCOPES, check=False)
+    ).returncode:
+        raise ValueError("evidence index removal failed: " + res.stderr.strip())
+    if remaining := _tracked(root):
         raise ValueError("evidence remains tracked: " + ", ".join(remaining[:5]))
     return len(before)
 
@@ -144,40 +151,29 @@ def untrack(root: Path) -> int:
 def purge(root: Path, dry_run: bool = False) -> dict:
     """Report or localize known records, without commits, pushes or history edits."""
     root = gitx.toplevel(root) or root
-    tracked = _tracked(root)
-    files = _files(root)
-    report = {
-        "local_mode": is_local(root),
-        "scopes": list(SCOPES),
-        "tracked_before": len(tracked),
-        "tracked_after": len(tracked),
-        "files_on_disk": len(files),
-        "bytes_on_disk": sum(path.lstat().st_size for path in files),
-        "dry_run": dry_run,
-    }
+    tracked, files = _tracked(root), _files(root)
+    report = {"local_mode": is_local(root), "scopes": list(SCOPES), "dry_run": dry_run, "tracked_before": len(tracked)}
+    report.update(
+        tracked_after=len(tracked), files_on_disk=len(files), bytes_on_disk=sum(p.lstat().st_size for p in files)
+    )
     if not dry_run:
         ensure(root)
-        report.update(untracked=untrack(root), tracked_after=0, local_mode=True)
-        report["marker"] = str(marker_path(root))
+        report.update(untracked=untrack(root), tracked_after=0, local_mode=True, marker=str(marker_path(root)))
     return report
 
 
 def _archive_target(root: Path, slug: str) -> Path:
-    entries = gitx.worktrees(root)
-    primary = entries[0]["path"].resolve() if entries else root.resolve()
-    target = primary
+    target = (entries[0]["path"] if (entries := gitx.worktrees(root)) else root).resolve()
     for name in (".spec", "specs", "archive", slug):
-        target = target / name
-        if target.is_symlink():
+        if (target := target / name).is_symlink():
             raise ValueError(f"archive destination must not be a symlink: {target}")
     return target
 
 
 def preflight_archive(root: Path, slug: str) -> None:
     if is_local(root):
-        validate_source_tree(root / ".spec" / "specs" / slug)
-        target = _archive_target(root, slug)
-        if target.exists():
+        validate_source_tree(root / ".spec/specs" / slug)
+        if (target := _archive_target(root, slug)).exists():
             raise ValueError(f"local archive already exists: {target}")
 
 
@@ -185,15 +181,84 @@ def sync_archive(root: Path, destination: Path, slug: str) -> str | None:
     """Preserve the archive before linked-worktree cleanup; never overlay one."""
     if not is_local(root):
         return None
-    target = _archive_target(root, slug)
-    if target.resolve() == destination.resolve():
+    if (target := _archive_target(root, slug)).resolve() == destination.resolve():
         return str(target)
     if target.exists():
         raise ValueError(f"local archive already exists: {target}")
     validate_source_tree(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".spec-archive-", dir=target.parent) as temp:
-        staged = Path(temp) / slug
-        shutil.copytree(destination, staged)
+        shutil.copytree(destination, staged := Path(temp) / slug)
         staged.rename(target)
     return str(target)
+
+
+def _scan_hygiene(top: Path, primary: Path, common: Path):
+    cur = gitx.worktrees(top)
+    dirs = [e["path"] / ".spec/specs" for e in cur if (e["path"] / ".spec/specs").is_dir()]
+    active = {p.name for d in dirs for p in d.iterdir() if p.is_dir() and p.name != "archive"}
+    probes = zip((".spec/worktrees/p", ".spec/cache/p", ".spec/specs/p/state.json"), RUNTIME_IGNORE_RULES)
+    missing = [r for pr, r in probes if gitx.git(top, "check-ignore", "--no-index", "-q", pr, check=False).returncode]
+    excl, dead = common / "info/exclude", []
+    for ln in excl.read_text("utf-8").splitlines() if excl.is_file() and not excl.is_symlink() else ():
+        if (m := _QUICK_RULE_RE.match(ln)) and m[1] != "archive" and not re.search(r"(?<!\[)[*?]", m[1]):
+            if re.sub(r"\[(.)\]", r"\1", m[1]) not in active:
+                dead.append(ln)
+    prunable = [str(e["path"]) for e in cur if e.get("prunable")]
+    wt_root, target, stale_wts = (primary / ".spec/worktrees").resolve(), gitx.default_branch(primary), []
+    for e in cur:
+        wt, ref = e["path"].resolve(), e["branch"]
+        if wt == top or wt.parent != wt_root or e.get("locked") or e.get("prunable") or not target or not wt.is_dir():
+            continue
+        if ref.startswith("refs/heads/spec/"):
+            br, sp = ref[11:], wt / ".spec/specs"
+            busy = sp.is_dir() and any(p.is_dir() and p.name != "archive" for p in sp.iterdir())
+            if not busy and not gitx.dirty_paths(wt, exclude=()):
+                if not gitx.git(primary, "merge-base", "--is-ancestor", br, target, check=False).returncode:
+                    stale_wts.append((wt, br))
+    freezes, stale_frz = common / "spec-freezes", []
+    archive_roots = {*(d / "archive" for d in dirs), primary / ".spec/specs/archive"}
+    for p in sorted(freezes.iterdir()) if freezes.is_dir() else ():
+        if p.is_file() and not p.is_symlink() and p.name not in active:
+            is_quick = any(
+                (sp := ar / p.name / "spec.md").is_file()
+                and re.search(r"(?m)^- kind: quick\s*$", sp.read_text("utf-8", "replace"))
+                for ar in archive_roots
+            )
+            if not is_quick:
+                stale_frz.append(p)
+    return missing, dead, prunable, stale_wts, stale_frz
+
+
+def audit_hygiene(root: Path, *, fix: bool = False) -> dict:
+    """Audit (and optionally safely clean) runtime ignores, merged worktrees, and orphan freezes."""
+    if (top := gitx.toplevel(root)) is None or (common := _common_dir(top)) is None:
+        return {"applicable": False, "clean": True}
+    primary = entries[0]["path"].resolve() if (entries := gitx.worktrees(top)) else top
+    if not any(p.exists() for p in (primary / ".spec", top / ".spec", common / "spec-freezes")):
+        return {"applicable": False, "clean": True}
+    missing, dead, prunable, stale_wts, stale_frz = _scan_hygiene(top, primary, common)
+    fixed: dict[str, list[str]] = {}
+    if fix:
+        if missing and ensure_runtime_ignores(top):
+            fixed["runtime_ignores"] = list(missing)
+        if dead and _edit_exclude(top, drop=set(dead)):
+            fixed["stale_quick_excludes"] = list(dead)
+        done_wts = []
+        for wt, br in stale_wts:
+            if not gitx.git(primary, "worktree", "remove", str(wt), check=False).returncode:
+                gitx.git(primary, "branch", "-d", br, check=False)
+                done_wts.append(str(wt))
+        if done_wts:
+            fixed["removed_worktrees"] = done_wts
+        if (prunable or done_wts) and not gitx.git(primary, "worktree", "prune", check=False).returncode and prunable:
+            fixed["pruned_worktrees"] = list(prunable)
+        if done_frz := [p.name for p in stale_frz if not p.unlink()]:
+            fixed["removed_freezes"] = done_frz
+        for d in (primary / ".spec/worktrees", common / "spec-freezes"):
+            with suppress(OSError):
+                d.rmdir()
+        missing, dead, prunable, stale_wts, stale_frz = _scan_hygiene(top, primary, common)
+    issues = {"missing_runtime_ignores": missing, "stale_quick_excludes": dead, "prunable_worktrees": prunable}
+    issues.update(stale_worktrees=[str(w) for w, _ in stale_wts], stale_freezes=[p.name for p in stale_frz])
+    return {"applicable": True, "clean": not any(issues.values()), **issues, **({"fixed": fixed} if fix else {})}

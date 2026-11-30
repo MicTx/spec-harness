@@ -179,8 +179,6 @@ def encode(host: str, event: str, action) -> dict:
     if action.block:
         if host == "cursor":
             return {"followup_message": action.reason}
-        if host == "gemini":
-            return {"decision": "block", "reason": action.reason}
         return {"decision": "block", "reason": action.reason}
     if action.context:
         if host == "cursor":

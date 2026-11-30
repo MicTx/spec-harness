@@ -92,11 +92,21 @@ def test_quick_fails_without_a_fix_and_rechecks_after_real_failure(tmp_path):
     assert _ok(cli(tmp_path, "check"))["finish"] == "worktree"
 
 
-@pytest.mark.parametrize("paths", [("src/*.py",), ("../file",), (".env",), ("web/app.tsx",), ("app.py", "a", "b")])
+@pytest.mark.parametrize("paths", [("src/*.py",), ("../file",), (".env",), ("pyproject.toml",), ("app.py", "a", "b")])
 def test_quick_rejects_nontrivial_scope_before_creating_evidence(tmp_path, paths):
     _main(tmp_path)
     assert _start(tmp_path, *paths).returncode != 0
     assert not (tmp_path / ".spec").exists()
+
+
+def test_quick_accepts_app_backend_file_after_ui_filter_removal(tmp_path):
+    _main(tmp_path)
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "service.py").write_text("VALUE = 0\n", encoding="utf-8")
+    git(tmp_path, "add", "app/service.py")
+    git(tmp_path, "commit", "-qm", "add app service")
+    quick = _ok(_start(tmp_path, "app/service.py", verify="grep -qx 'VALUE = 1' app/service.py"))
+    assert quick["ready"] is True
 
 
 def test_quick_never_adopts_preexisting_work_in_the_checkout(tmp_path):
@@ -144,3 +154,17 @@ def test_new_standard_plan_cannot_freeze_on_an_active_quick_branch(tmp_path):
     result = cli(tmp_path, "--slug", draft.name, "plan-go")
     assert result.returncode != 0 and "already binds active package" in result.stderr
     assert "- frozen:" not in spec.read_text()
+
+
+def test_quick_in_local_mode_skips_redundant_per_slug_exclude_rules(tmp_path):
+    _main(tmp_path)
+    assert cli(tmp_path, "purge").returncode == 0
+    slug = "2026-11-30_quick-local"
+    quick = _ok(cli(tmp_path, "--slug", slug, "quick", "Fix value", "--path", "app.py", "--verify", "true"))
+    assert quick["slug"] == slug
+    exclude = (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    assert f"/.spec/specs/{slug}/" not in exclude
+    assert f"/.spec/specs/archive/{slug}/" not in exclude
+    assert "/.spec/worktrees/" in exclude
+    assert "/.spec/cache/" in exclude
+    assert "/.spec/specs/*/state.json" in exclude

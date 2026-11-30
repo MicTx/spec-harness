@@ -1,4 +1,4 @@
-"""Installer and exporter compatibility aliases share one five-stage command payload."""
+"""Installer and exporter compatibility aliases share one single-entry /spec kernel payload."""
 
 from __future__ import annotations
 
@@ -15,8 +15,14 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "install.sh"
 EXPORTER = ROOT / "scripts" / "export_skill_package.py"
-CORE_STAGES = ("plan", "run", "repair", "check", "push", "doctor")
+CORE_STAGES = ()
 RETIRED_STAGES = (
+    "plan",
+    "run",
+    "repair",
+    "check",
+    "push",
+    "doctor",
     "goal",
     "autoplan",
     "autorun",
@@ -203,11 +209,12 @@ def test_sandbox_profiles_install_identical_kernel(tmp_path, profile):
     result = run_installer(home, {"INSTALL_PROFILE": profile})
     assert result.returncode == 0, result.stderr
     assert f"Install profile: {profile}" in result.stdout
-    assert "six-stage command kernel" in result.stdout
+    assert "single-entry /spec kernel" in result.stdout
 
     skill = home / ".claude" / "skills" / "spec"
     assert_kernel_tree(skill)
-    assert claude_stage_commands(home) == sorted(f"{stage}.md" for stage in CORE_STAGES)
+    assert claude_stage_commands(home) == []
+    assert not (home / ".claude" / "commands" / "spec").exists()
     assert f"profile={profile}" in (skill / ".spec-skill-install").read_text(encoding="utf-8")
     assert not (home / ".claude" / "agents").exists()
     settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -259,9 +266,11 @@ def test_sandbox_upgrade_sweeps_installer_owned_retired_artifacts(tmp_path):
     assert_kernel_tree(skill)
     for stage in RETIRED_STAGES:
         assert not (commands / f"{stage}.md").exists(), stage
+    assert not commands.exists()
     backups = home / ".spec-skill-backups"
     assert list(backups.rglob("chain_state.py")), "old skill tree must be backed up"
     assert list(backups.rglob("goal.md*")), "retired command must be backed up"
+    assert list(backups.rglob("plan.md*")), "retired stage command must be backed up"
     assert list(backups.rglob("orchestrator.md*")), "retired agent must be backed up"
 
 

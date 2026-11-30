@@ -9,11 +9,11 @@ import shlex
 import shutil
 import subprocess
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import charter
 import gitx
-from local_evidence import ignore_package
+from local_evidence import ensure_runtime_ignores, ignore_package, prune_quick_exclude
 from package import (
     SLUG_RE,
     TASK_RE,
@@ -22,6 +22,7 @@ from package import (
     criteria,
     dependency_errors,
     extract_branch,
+    foreign_index_paths,
     frozen_charter,
     goal_fingerprint,
     now,
@@ -46,21 +47,27 @@ from package import (
 )
 from runtime_budget import project_verify_timeout
 
-IRREVERSIBLE_GLOBS = (
-    "migrations",
-    ".github/workflows",
-    "pyproject.toml",
-    "package.json",
-    "requirements",
-    "uv.lock",
-    "poetry.lock",
-    "package-lock.json",
-    "secret",
-    ".env",
-    "credential",
-    "release/",
-)
 VALID_ORIGINS = {"planned", "emergent", "support"}
+
+
+def _irreversible_token(path: str) -> str:
+    clean = path.lower().replace("\\", "/").removeprefix("new:").strip("/")
+    name = clean.split("/")[-1]
+    for tok in ("migrations", ".github/workflows", "release"):
+        if clean == tok or clean.startswith(tok + "/") or f"/{tok}/" in clean:
+            return tok
+    if name in {
+        "pyproject.toml",
+        "package.json",
+        "uv.lock",
+        "poetry.lock",
+        "package-lock.json",
+        ".env",
+    } or name.startswith(".env."):
+        return name
+    if re.fullmatch(r"requirements(?:[-_.].*)?\.(?:txt|in)|(?:.*[-_.])?(?:secret|credential)s?(?:\.[^/]+)?", name):
+        return name
+    return ""
 
 
 def _gap(rule: str, detail: str, ask: str, task: str | None = None) -> dict:
@@ -88,6 +95,12 @@ def _scope_covers(pattern: str, scopes: list[str]) -> bool:
         if not any(char in base for char in "*?["):
             if prefix == base or prefix.startswith(base + "/"):
                 return True
+        elif base == "**" or base == "**/*":
+            return True
+        elif base.startswith("**/") and "**" not in base[3:]:
+            tail = base[3:]
+            if tail == clean.split("/")[-1] or (tail.startswith("*.") and clean.endswith(tail[1:])):
+                return True
         elif base.endswith("/**"):
             root = base[:-3].rstrip("/")
             if prefix == root or prefix.startswith(root + "/"):
@@ -104,6 +117,8 @@ def _scope_covers(pattern: str, scopes: list[str]) -> bool:
 
 def _component_covers(scope: str, boundary: str) -> bool:
     if scope == boundary or scope == "*":
+        return True
+    if scope.startswith("*.") and boundary.endswith(scope[1:]):
         return True
     return not any(char in boundary for char in "*?[") and Path(boundary).match(scope)
 
@@ -155,13 +170,8 @@ def _charter_gaps(values: dict) -> list[dict]:
     for index, allowed in charter.ALLOWED.items():
         value = values.get(index, "")
         if value not in allowed:
-            gaps.append(
-                _gap(
-                    "PLAN-003",
-                    f"unknown charter value {index}={value}; use one of: " + ", ".join(sorted(allowed)),
-                    "Pick a value from the charter vocabulary.",
-                )
-            )
+            msg = f"unknown charter value {index}={value}; use one of: " + ", ".join(sorted(allowed))
+            gaps.append(_gap("PLAN-003", msg, "Pick a value from the charter vocabulary."))
     priority = values.get("V1", "")
     if not priority or len([part for part in priority.split(">") if part.strip()]) < 2:
         gaps.append(_gap("PLAN-003", "V1 priority has no ordering", "Order at least two priorities."))
@@ -184,45 +194,40 @@ def lint(
     if contents is not None:
         spec, tasks = contents
     gaps: list[dict] = []
+
+    def add(rule: str, detail: str, ask: str, task_id: str | None = None) -> None:
+        gaps.append(_gap(rule, detail, ask, task_id))
+
     if "spec-format: 3" not in spec:
         return {
             "ready": False,
             "gaps": [
-                _gap(
-                    "PLAN-004",
-                    "package is not spec-format: 3",
-                    "Use the v3 format; migration is not supported.",
-                )
+                _gap("PLAN-004", "package is not spec-format: 3", "Use the v3 format; migration is not supported.")
             ],
         }
     policy = policy or package_baseline(package).get("charter") or charter.resolve(root, spec)
     gaps.extend(_charter_gaps(policy))
     scope = scope_patterns(spec)
     if not scope:
-        gaps.append(_gap("PLAN-002", "Scope.in is empty", "List the paths this package may change."))
+        add("PLAN-002", "Scope.in is empty", "List the paths this package may change.")
     goal = dict(line.split(":", 1) for line in section(spec, "Goal") if ":" in line)
     for name in ("goal", "done means"):
         if not goal.get(name, "").strip():
-            gaps.append(_gap("PLAN-004", f"Goal.{name} is missing", "State the observable outcome."))
+            add("PLAN-004", f"Goal.{name} is missing", "State the observable outcome.")
     if package_kind(spec) == "repair":
-        # Repair packages keep thin planning but must stay anchored to a real
-        # archived delivery so the full gate can audit spec consistency.
+        # Repair packages keep thin planning but must stay anchored to a real archived delivery.
         origin = repair_origin(spec)
         if not origin:
-            gaps.append(
-                _gap(
-                    "PLAN-004",
-                    "kind: repair requires repair-of: <archived-slug>",
-                    "Name the archived package this repair refers to.",
-                )
+            add(
+                "PLAN-004",
+                "kind: repair requires repair-of: <archived-slug>",
+                "Name the archived package this repair refers to.",
             )
         elif not SLUG_RE.fullmatch(origin) or not (specs_root(primary_root(root)) / "archive" / origin).is_dir():
-            gaps.append(
-                _gap(
-                    "PLAN-004",
-                    f"repair-of must name an existing archived package: {origin}",
-                    "Deliver or archive the origin first, or fix the slug.",
-                )
+            add(
+                "PLAN-004",
+                f"repair-of must name an existing archived package: {origin}",
+                "Deliver or archive the origin first, or fix the slug.",
             )
 
     try:
@@ -230,82 +235,77 @@ def lint(
     except ValueError as exc:
         return {"ready": False, "gaps": [_gap("PLAN-004", str(exc), "Give every task one unique stable id.")]}
     if not records:
-        gaps.append(_gap("PLAN-004", "no tasks", "Write executable task cards."))
+        add("PLAN-004", "no tasks", "Write executable task cards.")
     gaps.extend(_gap("PLAN-005", error, "Close the task dependency graph.") for error in dependency_errors(records))
     known_ids = {record.id for record in records}
-    for token in sorted(set(re.findall(r"\btask-[a-z0-9][a-z0-9-]*", spec))):
+    spec_refs = re.sub(r"(?m)^\s*-\s*literal ask:.*$", "", spec)
+    for token in sorted(set(re.findall(r"\btask-[a-z0-9][a-z0-9-]*", spec_refs))):
         if token not in known_ids:
-            gaps.append(
-                _gap(
-                    "PLAN-004",
-                    f"spec.md references unknown task {token}",
-                    "Point the reference at an existing task id or add the task.",
-                )
+            add(
+                "PLAN-004",
+                f"spec.md references unknown task {token}",
+                "Point the reference at an existing task id or add the task.",
             )
     criterion_lines = criteria(spec)
     criterion_ids = {key for key, _, _ in criterion_lines}
     if (
         not criterion_lines
         or len(criterion_ids) != len(criterion_lines)
-        or any(not key or not text for key, text, _ in criterion_lines)
+        or any(not k or not t for k, t, _ in criterion_lines)
     ):
-        gaps.append(_gap("PLAN-004", "Criteria are missing, empty or duplicated", "Use unique observable criteria."))
+        add("PLAN-004", "Criteria are missing, empty or duplicated", "Use unique observable criteria.")
     criteria_tasks = [task_id for _key, _text, task_id in criterion_lines]
     for task_id in criteria_tasks:
         if task_id not in known_ids:
-            gaps.append(_gap("PLAN-004", f"unknown criterion task {task_id}", "Point every criterion at a task."))
+            add("PLAN-004", f"unknown criterion task {task_id}", "Point every criterion at a task.")
     durations: dict[str, float] = {}
     tracked_files = gitx.git(root, "ls-files", "-z", text=False).stdout.split(b"\0")
     tracked_paths = [os.fsdecode(path) for path in tracked_files if path]
     for task in records:
         if task.origin not in VALID_ORIGINS:
-            gaps.append(
-                _gap("PLAN-004", f"invalid origin {task.origin}", "Use planned, emergent, or support.", task.id)
-            )
+            add("PLAN-004", f"invalid origin {task.origin}", "Use planned, emergent, or support.", task.id)
         if not task.globs:
-            gaps.append(_gap("PLAN-002", "empty boundary", "List the exact files this task may change.", task.id))
+            add("PLAN-002", "empty boundary", "List the exact files this task may change.", task.id)
         for pattern in task.globs:
             clean = pattern.removeprefix("new:")
             matches = [path for path in tracked_paths if path_matches(path, clean)]
             if not pattern.startswith("new:") and not matches:
-                gaps.append(
-                    _gap(
-                        "PLAN-002",
-                        f"{clean} matches 0 tracked files",
-                        "Point at a real tracked path or prefix new:.",
-                        task.id,
-                    )
-                )
-            if scope and not _scope_covers(pattern, scope):
-                gaps.append(
-                    _gap("PLAN-002", f"{clean} outside Scope.in", "Amend scope or move the task boundary.", task.id)
-                )
-            token = next((item for item in IRREVERSIBLE_GLOBS if item in clean), "")
-            if token:
-                has_fork = any(token in fork["text"] or clean in fork["text"] for fork in parse_forks(spec))
-                if not has_fork:
-                    gaps.append(
-                        _gap(
-                            "PLAN-003",
-                            f"{clean} is an irreversible surface with no matching fork",
-                            "Add an F with the user's pre-authorization.",
-                            task.id,
-                        )
-                    )
-        if task.id not in criteria_tasks and task.origin != "support":
-            gaps.append(
-                _gap(
-                    "PLAN-004",
-                    "task not covered by Criteria",
-                    "Reference the task from a criterion or mark origin: support.",
+                add(
+                    "PLAN-002",
+                    f"{clean} matches 0 tracked files",
+                    "Point at a real tracked path or prefix new:.",
                     task.id,
                 )
+            if scope and not _scope_covers(pattern, scope):
+                add("PLAN-002", f"{clean} outside Scope.in", "Amend scope or move the task boundary.", task.id)
+            token = _irreversible_token(clean)
+            if token and not any(token in fork["text"] or clean in fork["text"] for fork in parse_forks(spec)):
+                add(
+                    "PLAN-003",
+                    f"{clean} is an irreversible surface with no matching fork",
+                    "Add an F with the user's pre-authorization.",
+                    task.id,
+                )
+        if task.id not in criteria_tasks and task.origin not in {"support", "emergent"}:
+            add(
+                "PLAN-004",
+                "task not covered by Criteria",
+                "Reference the task from a criterion or mark origin: support.",
+                task.id,
             )
         if re.search(r"(?m)^\s*-\s*expect:", task.block) and task.expect not in {"red", "green"}:
-            gaps.append(_gap("PLAN-001", "invalid expect", "Use red or green, or omit the baseline probe.", task.id))
+            add("PLAN-001", "invalid expect", "Use red or green, or omit the baseline probe.", task.id)
         if not task.command or task.verify != f"`{task.command}`":
-            gaps.append(_gap("PLAN-001", "invalid verify", "Provide exactly one backticked command.", task.id))
+            add("PLAN-001", "invalid verify", "Provide exactly one backticked command.", task.id)
+    by_id = {record.id: record for record in records}
     for task in records:
+        ancestors: set[str] = set()
+        stack = list(task.depends_on)
+        while stack:
+            dep = stack.pop()
+            if dep not in ancestors and dep in by_id:
+                ancestors.add(dep)
+                stack.extend(by_id[dep].depends_on)
         tokens = _command_path_tokens(task.command)
         for other in records:
             if task.id == other.id:
@@ -314,24 +314,22 @@ def lint(
                 if (
                     pattern.startswith("new:")
                     and _normalise_command_path(pattern[4:]) in tokens
-                    and other.id not in task.depends_on
+                    and other.id not in ancestors
                 ):
-                    gaps.append(
-                        _gap(
-                            "PLAN-005",
-                            f"{task.id} reads {other.id}'s new file before it exists",
-                            "Add depends-on for the producer task.",
-                            task.id,
-                        )
+                    add(
+                        "PLAN-005",
+                        f"{task.id} reads {other.id}'s new file before it exists",
+                        "Add depends-on for the producer task.",
+                        task.id,
                     )
     for fork in parse_forks(spec):
         if not fork["pick"] or not fork["by"]:
-            gaps.append(_gap("PLAN-003", fork["id"], "Choose an option and cite its authority."))
+            add("PLAN-003", fork["id"], "Choose an option and cite its authority.")
         elif "不可逆" in fork["reversal"] or "irreversible" in fork["reversal"].lower():
             if not re.fullmatch(r"user .+", fork["by"]):
-                gaps.append(_gap("PLAN-003", fork["id"], "Irreversible choices require user authority."))
+                add("PLAN-003", fork["id"], "Irreversible choices require user authority.")
         elif not re.fullmatch(r"(V[1-7]|F\d+|user .+)", fork["by"]):
-            gaps.append(_gap("PLAN-003", fork["id"], "Cite V<n>, F<n>, or user <reference>."))
+            add("PLAN-003", fork["id"], "Cite V<n>, F<n>, or user <reference>.")
     if not gaps and not static:
         for task in records:
             baseline = {"kind": "baseline", "task": task.id, "cmd": task.command, "ts": now()}
@@ -355,36 +353,10 @@ def lint(
     }
 
 
-def _exclude_worktrees(root: Path) -> None:
-    """Hide `.spec/worktrees/` from dirty checks in every worktree.
-
-    `info/exclude` lives in the common Git dir, so one entry covers the main
-    worktree and all linked worktrees without touching the repo's `.gitignore`.
-    """
-    common = gitx.git(root, "rev-parse", "--git-common-dir", check=False).stdout.strip()
-    if not common:
-        return
-    common_path = Path(common)
-    if not common_path.is_absolute():
-        base = gitx.toplevel(root) or root
-        common_path = base / common_path
-    exclude = common_path / "info" / "exclude"
-    line = ".spec/worktrees/"
-    try:
-        existing = exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
-        if line in existing:
-            return
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with exclude.open("a", encoding="utf-8") as stream:
-            stream.write(line + "\n")
-    except OSError:
-        return
-
-
 def _spec_worktree(root: Path, slug: str, branch: str) -> Path:
     """Create (or reuse) the linked worktree that executes the package."""
     target = root / ".spec" / "worktrees" / slug
-    _exclude_worktrees(root)
+    ensure_runtime_ignores(root)
     registered = {entry["path"].resolve(): entry["branch"] for entry in gitx.worktrees(root)}
     existing = registered.get(target.resolve())
     if target.exists() or existing:
@@ -398,18 +370,6 @@ def _spec_worktree(root: Path, slug: str, branch: str) -> Path:
     if result.returncode != 0:
         raise ValueError(result.stderr.strip() or "git worktree add failed")
     return target
-
-
-def _quick_ui_path(path: str) -> bool:
-    clean = path.lower().replace("\\", "/")
-    suffix = PurePosixPath(clean).suffix
-    visual = {".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html", ".htm", ".svg"}
-    assets = {".json", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".woff", ".woff2", ".ttf", ".ico"}
-    names = set(clean.split("/"))
-    ui = {"app", "components", "frontend", "pages", "public", "static", "styles", "templates", "ui", "views", "web"}
-    static = {"assets", "css", "i18n", "locales", "public", "static", "styles", "themes"}
-    ui_files = visual | assets | {".ts", ".js", ".mjs", ".cjs", ".py"}
-    return suffix in visual or bool(names & ui and suffix in ui_files) or bool(names & static and suffix in assets)
 
 
 def start_quick(root: Path, slug: str | None, goal: str, done: str, paths: list[str], verify: str) -> dict:
@@ -440,9 +400,8 @@ def start_quick(root: Path, slug: str | None, goal: str, done: str, paths: list[
             not re.fullmatch(r"[\w.+/-]+", path)
             or any(part in {"", ".", "..", ".git", ".spec", ".github"} for part in path.split("/"))
             or unsafe_part
-            or any(token in path.lower() for token in IRREVERSIBLE_GLOBS)
+            or _irreversible_token(path)
             or path.lower().endswith((".pem", ".key", ".p12", ".pfx"))
-            or _quick_ui_path(path)
             or current.resolve() != current
             or not regular
         ):
@@ -467,9 +426,15 @@ def start_quick(root: Path, slug: str | None, goal: str, done: str, paths: list[
     (directory / "tasks.md").write_text(
         f"- [ ] Verify the fix\n  - id: task-fix\n  - boundary: {boundary}\n  - verify: `{verify}`\n", encoding="utf-8"
     )
-    result = go(root, slug, quick=True)
-    if not result["ready"]:
-        shutil.rmtree(directory)
+    try:
+        result = go(root, slug, quick=True)
+    except Exception:
+        result = {"ready": False}
+        raise
+    finally:
+        if not locals().get("result", {}).get("ready"):
+            shutil.rmtree(directory, ignore_errors=True)
+            prune_quick_exclude(root, slug)
     return result
 
 
@@ -508,52 +473,50 @@ def go(root: Path, slug: str, *, quick: bool = False) -> dict:
             raise ValueError(f"worktree package already exists: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(package), str(destination))
+        spec = spec.rstrip() + f"\n\n## Binding\n- branch: `{branch}`\n"
+        (destination / "spec.md").write_text(spec, encoding="utf-8")
+        bound = branch
         root, package = worktree, destination
     result = lint(root, slug, record=True, policy=policy)
     if not result["ready"]:
         return {**result, **({"worktree": str(worktree)} if worktree else {})}
-    if not bound:
-        (package / "spec.md").write_text(
-            spec.rstrip() + f"\n\n## Binding\n- branch: `{branch}`\n- frozen: {now()}\n", encoding="utf-8"
-        )
-    else:
-        frozen = re.sub(
-            r"(?m)^(- branch:.*)$",
-            rf"\1\n- frozen: {now()}",
-            spec,
-            count=1,
-        )
-        (package / "spec.md").write_text(frozen, encoding="utf-8")
-    dirty = gitx.dirty_paths(root, exclude=(".spec/",))
-    # Plan summary snapshot: lets revision_summary diff task ids and line
-    # counts exactly even though package files may not be Git-tracked yet.
-    frozen_spec = (package / "spec.md").read_text(encoding="utf-8")
-    frozen_tasks = (package / "tasks.md").read_text(encoding="utf-8")
-    cards = parse_tasks(frozen_tasks)
-    append_run(
-        package,
-        {
-            "kind": "baseline",
-            "task": "package",
-            "evidence_kernel": 1,
-            "branch": branch,
-            "head": gitx.head(root),
-            "dirty": dirty,
-            "task_ids": [task.id for task in cards],
-            "task_boundaries": {task.id: list(task.globs) for task in cards},
-            "task_depends": {task.id: list(task.depends_on) for task in cards},
-            "criteria": criteria(frozen_spec),
-            "goal_fp": goal_fingerprint(frozen_spec),
-            "finish": "worktree" if quick else policy["V4"],
-            "charter": policy,
-            "charter_overrides": parse_charter(frozen_spec),
-            "spec_lines": len(frozen_spec.splitlines()),
-            "tasks_lines": len(frozen_tasks.splitlines()),
-            "spec_fp": hashlib.sha256(frozen_spec.encode()).hexdigest(),
-            "tasks_fp": hashlib.sha256(frozen_tasks.encode()).hexdigest(),
-            "ts": now(),
-        },
+    cards = parse_tasks(_tasks)
+    if not quick:
+        allowed = tuple(g.removeprefix("new:") for t in cards for g in t.globs) + (f".spec/specs/{slug}",)
+        foreign = foreign_index_paths(root, allowed, local=False)
+        if foreign:
+            raise ValueError("staged path outside task boundaries before plan-go: " + ", ".join(foreign[:5]))
+    ensure_runtime_ignores(root)
+    frozen_spec = (
+        spec.rstrip() + f"\n\n## Binding\n- branch: `{branch}`\n- frozen: {now()}\n"
+        if not bound
+        else re.sub(r"(?m)^(- branch:.*)$", rf"\1\n- frozen: {now()}", spec, count=1)
     )
+    (package / "spec.md").write_text(frozen_spec, encoding="utf-8")
+    dirty = gitx.dirty_paths(root, exclude=(".spec/",))
+    frozen_tasks = (package / "tasks.md").read_text(encoding="utf-8")
+    row = {
+        "kind": "baseline",
+        "task": "package",
+        "evidence_kernel": 1,
+        "branch": branch,
+        "head": gitx.head(root),
+        "dirty": dirty,
+        "task_ids": [t.id for t in cards],
+        "task_boundaries": {t.id: list(t.globs) for t in cards},
+        "task_depends": {t.id: list(t.depends_on) for t in cards},
+        "criteria": criteria(frozen_spec),
+        "goal_fp": goal_fingerprint(frozen_spec),
+        "finish": "worktree" if quick else policy["V4"],
+        "charter": policy,
+        "charter_overrides": parse_charter(frozen_spec),
+        "spec_lines": len(frozen_spec.splitlines()),
+        "tasks_lines": len(frozen_tasks.splitlines()),
+        "spec_fp": hashlib.sha256(frozen_spec.encode()).hexdigest(),
+        "tasks_fp": hashlib.sha256(frozen_tasks.encode()).hexdigest(),
+        "ts": now(),
+    }
+    append_run(package, row)
     seal_freeze(package)
     result = {"ready": True, "slug": slug, "branch": branch}
     if worktree is not None:
@@ -628,6 +591,7 @@ def _revise_task(root: Path, slug: str, task_text: str, by: str) -> dict:
             "task": existing.id,
             "cmd": replacement.command,
             "boundary": list(existing.globs),
+            "depends": list(existing.depends_on),
             "by": authority,
             "ts": now(),
         },
@@ -643,11 +607,13 @@ def amend(root: Path, slug: str, task_text: str, revise: bool = False, by: str =
     package, spec, tasks = require_execution_started(root, slug)
     v2 = frozen_charter(package, spec).get("V2", "strict")
     authority = by.strip() or "V2"
-    if v2 == "strict" or not amend_authorized(authority, v2):
+    if not amend_authorized(authority, v2):
         raise ValueError(f"charter V2={v2} does not authorize emergent tasks by {authority}")
-    addition = re.sub(r"(?m)^([ \t]*- origin:).*$", r"\1 emergent", task_text.strip())
-    if "- origin:" not in addition:
-        addition += "\n  - origin: emergent"
+    addition = task_text.strip()
+    if not re.search(r"(?m)^[ \t]*- origin:\s*support\s*$", addition):
+        addition = re.sub(r"(?m)^([ \t]*- origin:).*$", r"\1 emergent", addition)
+        if "- origin:" not in addition:
+            addition += "\n  - origin: emergent"
     added = parse_tasks(addition)
     if len(added) != 1 or not added[0].command or not addition.startswith("- [ ] "):
         raise ValueError("plan-amend adds exactly one unchecked task with an executable verify")

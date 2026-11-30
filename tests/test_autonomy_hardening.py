@@ -17,9 +17,9 @@ def test_plan_ladder_frontloaded():
 
 
 def test_surfaces_evidence_ledger():
-    installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     hook = (ROOT / "hooks/spec_hook.py").read_text(encoding="utf-8")
     router = (ROOT / "scripts/route.py").read_text(encoding="utf-8")
-    assert "two-call quick path" in installer
+    assert "two-call quick path" in skill
     assert "List what you already tried" in hook
     assert "Every ask carries its evidence ledger" in router

@@ -14,6 +14,7 @@ import push
 from package import (
     append_run,
     checkpoint_paths,
+    clear_freeze,
     delivery_receipt,
     effective_finish,
     extract_branch,
@@ -45,38 +46,35 @@ def build_summary(root: Path, slug: str, result: dict) -> str:
     decisions = parse_ledger(spec, "Decisions", "D")
     parked = parse_ledger(spec, "Parked", "P")
     decisions += [
-        dict(id=row["id"], text=f"{row['choice']}: {row['reason']} | by: {row['by']}")
-        for row in park_decisions(package).values()
+        dict(id=r["id"], text=f"{r['choice']}: {r['reason']} | by: {r['by']}") for r in park_decisions(package).values()
     ]
-    emergent = [record.title for record in records if record.origin == "emergent"]
+    emergent = [r.title for r in records if r.origin == "emergent"]
+    done_items = [f"- {r.title}" for r in records if r.checked or result["finish"] == "worktree"]
+    head_sha = gitx.git(root, "rev-parse", "HEAD").stdout.strip()
     lines = [
         f"# {slug} - Completion Summary",
         "",
         "## Delivery",
         f"- Authorized finish: {result['finish']} (requested: {result['requested_finish']}).",
-        *[f"- {record.title}" for record in records if record.checked or result["finish"] == "worktree"],
+        *done_items,
         "",
         "## Evidence",
         "- Final-tree verifies passed; see runs.jsonl.",
         "",
         "## Decisions",
+        *(f"- {item['id']} | {item['text']}" for item in decisions),
+        "",
+        "## Parked",
+        *(f"- {item['id']} | {item['text']}" for item in parked),
+        "",
+        "## Emergent tasks",
+        *(f"- {item}" for item in emergent),
+        "",
+        f"- Archived: {now()}",
+        "",
+        "## Git",
+        f"- Commit interval: {head_sha}",
     ]
-    lines.extend(f"- {item['id']} | {item['text']}" for item in decisions)
-    lines.extend(
-        [
-            "",
-            "## Parked",
-            *(f"- {item['id']} | {item['text']}" for item in parked),
-            "",
-            "## Emergent tasks",
-            *(f"- {item}" for item in emergent),
-            "",
-            f"- Archived: {now()}",
-            "",
-            "## Git",
-            f"- Commit interval: {gitx.git(root, 'rev-parse', 'HEAD').stdout.strip()}",
-        ]
-    )
     return "\n".join(lines) + "\n"
 
 
@@ -96,7 +94,9 @@ def recover_archive(root: Path, slug: str) -> dict | None:
         if errors := gate.archive_proof_errors(archive, spec, tasks, tree, receipt):
             raise ValueError("; ".join(errors))
         append_run(archive, {"kind": "delivery", "head": commit, "ts": now()})
+        clear_freeze(root, slug)
         delivery, requested = effective_finish(archive, spec)
+        local_arch = local_evidence.sync_archive(root, archive, slug)
         return dict(
             slug=slug,
             passed=True,
@@ -105,7 +105,7 @@ def recover_archive(root: Path, slug: str) -> dict | None:
             parked=[],
             verification="passed",
             archive=str(archive),
-            local_archive=local_evidence.sync_archive(root, archive, slug),
+            local_archive=local_arch,
             head=commit,
             finish=delivery,
             requested_finish=requested,
@@ -135,6 +135,16 @@ def finish(root: Path, slug: str) -> dict:
         records = parse_tasks(tasks)
         patterns = tuple(pattern for task in records for pattern in task.globs)
         delivery, requested = effective_finish(package, spec)
+        if delivery in {"merge", "push"}:
+            try:
+                push.preflight(root, slug, spec, list(patterns))
+            except push.HandoffBlocked as exc:
+                finding = gate.finding(
+                    "handoff-blocked", str(exc), exc.subject, owner="user", action="choose-handoff", requested=requested
+                )
+                gate.add(result, finding)
+                gate.record(root, slug, result)
+                return result
         product_tree = live_tree if quick else owned_product_tree(root, env, patterns, head)
         working = root if live_tree == before == product_tree else gitx.materialize_tree(root, env, product_tree, head)
         checks = evidence.final_batch(working, records)
@@ -149,19 +159,17 @@ def finish(root: Path, slug: str) -> dict:
             or read_package(root, slug)[1:] != (spec, tasks)
             or candidate_changed
         ):
-            failures.append(gate.finding("tree-changed", "product tree or plan changed during final verification"))
+            changed = [
+                p
+                for p in gitx.dirty_paths(working if candidate_changed else root, exclude=())
+                if not p.startswith(f".spec/specs/{slug}")
+            ][:5]
+            detail = "product tree or plan changed during final verification" + (
+                f" ({', '.join(changed)})" if changed else ""
+            )
+            failures.append(gate.finding("tree-changed", detail))
         gate.add(result, *failures)
         result["verification"] = "failed" if failures else "passed"
-    if result["passed"] and delivery in {"merge", "push"}:
-        try:
-            push.preflight(root, slug, spec, list(patterns))
-        except push.HandoffBlocked as exc:
-            gate.add(
-                result,
-                gate.finding(
-                    "handoff-blocked", str(exc), exc.subject, owner="user", action="choose-handoff", requested=requested
-                ),
-            )
     gate.record(root, slug, result, final=True)
     if not result["passed"]:
         return result
@@ -178,13 +186,18 @@ def finish(root: Path, slug: str) -> dict:
     marked = render_task_marks(tasks, {task.id: "x" for task in records})
     (package / "tasks.md").write_text(marked, encoding="utf-8")
     (package / "completion-summary.md").write_text(build_summary(root, slug, result), encoding="utf-8")
+    state_file = package / "state.json"
+    if state_file.is_file() and not state_file.is_symlink():
+        state_file.unlink()
     destination = package.parent / "archive" / slug
     if destination.parent.is_symlink() or destination.exists() or destination.is_symlink():
         raise ValueError(f"archive destination is not available: {destination}")
     destination.parent.mkdir(exist_ok=True)
+    local_evidence.ensure_runtime_ignores(root)
     if quick:
         worktree_receipt(root, slug, gate.archive_digest(package))
         package.rename(destination)
+        local_evidence.prune_quick_exclude(root, slug)
         return dict(result, slug=slug, archive=str(destination), head=head)
     package.rename(destination)
     try:
@@ -203,8 +216,11 @@ def finish(root: Path, slug: str) -> dict:
     except Exception:
         shutil.move(str(destination), str(package))
         if gitx.head(root) == head:
+            (package / "tasks.md").write_text(tasks, encoding="utf-8")
+            (package / "completion-summary.md").unlink(missing_ok=True)
             gitx.git(root, "read-tree", index_before)
         raise
+    clear_freeze(root, slug)
     result.update(slug=slug, archive=str(destination), head=gitx.head(root))
     if local:
         append_run(destination, {"kind": "delivery", "head": result["head"], "ts": now()})

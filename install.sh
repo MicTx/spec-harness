@@ -144,24 +144,11 @@ resolve_python() {
   fi
 }
 
-# User-facing stages for Claude command files. Single source: the stage list
-# documented in SKILL.md. CORE_STAGES is the same
-# kernel surface under its compatibility alias name.
-USER_STAGES=(plan run repair check push doctor)
-CORE_STAGES=(plan run repair check push doctor)
-RETIRED_STAGES=(goal autoplan autorun update status organize assemble combat marshal new done)
-
-format_stage_aliases() {
-  local prefix="$1"
-  local separator="$2"
-  local aliases=""
-  local stage
-  for stage in "${CLAUDE_ALIASES[@]}"; do
-    [ -z "$aliases" ] || aliases="$aliases$separator"
-    aliases="${aliases}${prefix}${stage}"
-  done
-  printf '%s' "$aliases"
-}
+# Single-entry /spec kernel: former stage slash-command aliases are retired.
+# CORE_STAGES remains an empty compatibility alias for profile validation.
+USER_STAGES=()
+CORE_STAGES=()
+RETIRED_STAGES=(plan run repair check push doctor goal autoplan autorun update status organize assemble combat marshal new done)
 
 cleanup_temp() {
   if [ "$KEEP_TEMP" = "1" ]; then
@@ -353,7 +340,7 @@ host_enabled() {
   esac
   [ -n "$INSTALL_HOSTS" ] || return 1
   case "$host" in
-    # Claude Code writes the skill plus the /spec:<stage> command files.
+    # Claude Code writes the single /spec skill and sweeps legacy /spec:<stage> files.
     claude) tokens="claude desktop rpi" ;;
     codex) tokens="codex codex-desktop desktop rpi" ;;
     # grokbuild is an accepted alias token for Grok Build.
@@ -390,8 +377,9 @@ validate_hosts() {
 
 validate_stage_profiles() {
   local stage
+  [ "${#CORE_STAGES[@]}" -gt 0 ] || return 0
   for stage in "${CORE_STAGES[@]}"; do
-    case " ${USER_STAGES[*]} " in
+    case " ${USER_STAGES[*]+"${USER_STAGES[*]}"} " in
       *" $stage "*) ;;
       *) fail "CORE_STAGES entry missing from USER_STAGES: $stage" ;;
     esac
@@ -407,7 +395,7 @@ validate_profile() {
 }
 
 validate_inputs() {
-  [ "$SKILL_NAME" = "spec" ] || fail "SKILL_NAME must be spec; custom skill names would break /spec:xx aliases"
+  [ "$SKILL_NAME" = "spec" ] || fail "SKILL_NAME must be spec; custom skill names would break /spec routing"
   validate_profile
   validate_stage_profiles
   validate_hosts
@@ -741,122 +729,8 @@ PY_MANIFEST
 stage_description() {
   case "$1" in
     base) printf '%s\n' "Spec: resolve the next action" ;;
-    plan) printf '%s\n' "Spec: plan and freeze a task package" ;;
-    run) printf '%s\n' "Spec: execute the package to a terminal state" ;;
-    repair) printf '%s\n' "Spec: repair a delivered package" ;;
-    check) printf '%s\n' "Spec: recover, verify and deliver" ;;
-    push) printf '%s\n' "Spec: finish delivery and push" ;;
-    doctor) printf '%s\n' "Spec: environment self-check and repair" ;;
     *) printf '%s\n' "Spec workflow stage" ;;
   esac
-}
-
-command_body() {
-  local command_name="$1"
-  local stage="$2"
-  case "$stage" in
-    plan)
-      cat <<EOF_BODY
-# /$command_name
-
-Plan the task package: read-only recon, intent clarification, charter values, then write .spec package files, run spec.py plan-lint to zero, resolve forks, and freeze with spec.py plan-go. A bound package that is not yet frozen follows the same update flow. Resolve from repo evidence before asking; batch at most four cards.
-EOF_BODY
-      ;;
-    run)
-      cat <<EOF_BODY
-# /$command_name
-
-Run the goal using the installed spec skill. For a small reversible fix on a clean checkout, use the two-call quick path in references/exec.md: quick, edit in place, check. Otherwise follow the standard package DAG. Reversible blockers are decided by V1 and logged, not asked; park the irreversible and continue.
-EOF_BODY
-      ;;
-    repair)
-      cat <<EOF_BODY
-# /$command_name
-
-Repair a delivered spec: read its archived goal and evidence, create a standard task package with kind: repair and repair-of: <archived-slug>, then plan, verify and check the fix.
-EOF_BODY
-      ;;
-    check)
-      cat <<EOF_BODY
-# /$command_name
-
-Run spec.py check and follow its next action. Repair eligible blockers yourself, then run the same check again; see references/exec.md. Continue until delivered, waiting for an authorized choice, or stalled with evidence. Use --check-only only for diagnosis.
-EOF_BODY
-      ;;
-    push)
-      cat <<EOF_BODY
-# /$command_name
-
-User authorization for Git handoff. Follow the installed skill: safety precheck, archive delivery, merge the bound branch into main, push main, and clean the delivered branch when authorized.
-EOF_BODY
-      ;;
-    doctor)
-      cat <<EOF_BODY
-# /$command_name
-
-Run the spec environment doctor for Python, Git, the install manifest and session hook wiring. Report findings and repair advisories.
-EOF_BODY
-      ;;
-    *)
-      cat <<EOF_BODY
-# /$command_name
-
-Use the installed spec skill for this workflow request.
-EOF_BODY
-      ;;
-  esac
-}
-
-write_claude_command() {
-  local command_name="$1"
-  local target_file="$2"
-  local stage="$3"
-  local description skill_ref
-  description="$(stage_description "$stage")"
-  skill_ref="spec"
-  ensure_private_dir "$(dirname "$target_file")"
-  write_file_from_stdin "$target_file" <<EOF_COMMAND
----
-description: $description
----
-
-$(command_body "$command_name" "$stage")
-
-First load the installed skill \`$skill_ref\`; when an active package is bound, resume from its disk state and \`spec.py next\`. Forward user arguments unchanged.
-EOF_COMMAND
-  write_file_from_stdin "$target_file.spec-skill-install" <<EOF_MARKER
-installed_by=spec/install.sh
-target=spec
-stage=$stage
-EOF_MARKER
-}
-
-write_claude_alias() {
-  local alias_name="$1"
-  local target_dir="$2"
-  local stage="$3"
-  local description
-  description="$(stage_description "$stage")"
-  ensure_private_dir "$target_dir"
-  write_file_from_stdin "$target_dir/SKILL.md" <<EOF_ALIAS
----
-name: $alias_name
-description: $description
----
-
-# /$alias_name
-
-This is a Claude Code slash-command alias for the installed spec skill.
-
-Use ../spec/SKILL.md as the canonical workflow definition and follow ../spec/references/git.md for delivery ownership.
-
-Do not create a separate workflow. Treat this alias as the user authorization entry for '$stage'.
-EOF_ALIAS
-  write_file_from_stdin "$target_dir/.spec-skill-install" <<EOF_MARKER
-installed_by=spec/install.sh
-target=spec
-stage=$stage
-EOF_MARKER
 }
 
 remove_installer_owned() {
@@ -867,24 +741,36 @@ remove_installer_owned() {
   fi
 }
 
+sweep_retired_skill_dir() {
+  local skills_root="$1"
+  local retired_name="$2"
+  local target="$skills_root/$retired_name"
+  local resolved
+  if [ -L "$target" ]; then
+    if resolved="$(skill_link_resolve "$target" 2>/dev/null)" && [ -d "$resolved" ] && is_installer_owned "$resolved"; then
+      rm -f "$target"
+    fi
+    return 0
+  fi
+  remove_installer_owned "$target"
+}
+
 preflight_claude_targets() {
   local target="$CLAUDE_SKILLS_DIR/$SKILL_NAME"
-  local stage alias_command
   ensure_replaceable "$target"
-  for stage in "${CLAUDE_ALIASES[@]}"; do
-    alias_command="$CLAUDE_COMMANDS_DIR/$SKILL_NAME/$stage.md"
-    ensure_replaceable "$alias_command"
-  done
+  ensure_replaceable "$CLAUDE_COMMANDS_DIR/$SKILL_NAME.md"
 }
 
 # Legacy upgrades can leave retired stage commands and native agent contracts
 # outside the skill tree; sweep installer-owned files without touching user files.
 sweep_retired_claude_artifacts() {
   local stage name
-  for stage in "${RETIRED_STAGES[@]}"; do
-    remove_installer_owned "$CLAUDE_COMMANDS_DIR/$SKILL_NAME/$stage.md"
+  for stage in "${STALE_CLAUDE_ALIASES[@]}" "${RETIRED_STAGES[@]}"; do
+    remove_installer_owned "$CLAUDE_SKILLS_DIR/$SKILL_NAME:$stage"
     remove_installer_owned "$CLAUDE_COMMANDS_DIR/$SKILL_NAME:$stage.md"
+    remove_installer_owned "$CLAUDE_COMMANDS_DIR/$SKILL_NAME/$stage.md"
   done
+  rmdir "$CLAUDE_COMMANDS_DIR/$SKILL_NAME" 2>/dev/null || true
   for name in orchestrator planner reviewer confirmer; do
     remove_installer_owned "$CLAUDE_AGENTS_DIR/$name.md"
   done
@@ -938,7 +824,6 @@ check_name_collisions() {
 
 preflight_pi_targets() {
   local target="$PI_SKILLS_DIR/$SKILL_NAME"
-  local stage
   # A Magpie-managed Pi target is a link to the shared entity; the real
   # install adopts the link (install_pi), so a link is acceptable here. Any
   # other target keeps the strict replaceable contract.
@@ -946,9 +831,6 @@ preflight_pi_targets() {
     ensure_replaceable "$target"
   fi
   ensure_replaceable "$(pi_template_file "base")"
-  for stage in "${CLAUDE_ALIASES[@]}"; do
-    ensure_replaceable "$(pi_template_file "$stage")"
-  done
 }
 
 preflight_targets() {
@@ -1025,65 +907,24 @@ install_claude() {
   write_install_manifest "claude" "$target"
   install_hooks_for "claude" "$runtime_dir" "$target"
 
-  local stage alias_dir alias_command command_target
+  local command_target
   command_target="$CLAUDE_COMMANDS_DIR/$SKILL_NAME.md"
 
   # Clean up older installer layouts so they don't linger as duplicate slash
-  # commands. The skill itself provides /spec (no base command file). Stage
-  # commands now live under commands/spec/<stage>.md, which Claude Code maps
-  # to /spec:<stage>. Anything this installer previously created is moved to
-  # backups first. A pre-existing /spec command file must be handled even when
-  # it is not installer-owned: leaving it in place would create a duplicate
-  # legacy command next to the skill-provided /spec entry. FORCE=1 backs it up;
-  # without FORCE, backup_existing refuses user-owned files.
+  # commands. The skill itself provides the single /spec entry (no command
+  # files under commands/spec/). Anything this installer previously created is
+  # moved to backups first.
   backup_existing "$command_target"
-
-  # Sweep the previous per-stage alias skill dirs (a very old layout).
-  for stage in "${CLAUDE_ALIASES[@]}" "${STALE_CLAUDE_ALIASES[@]}" "${RETIRED_STAGES[@]}"; do
-    alias_dir="$CLAUDE_SKILLS_DIR/$SKILL_NAME:$stage"
-    remove_installer_owned "$alias_dir"
-  done
-
-  # Remove the previous colon-named command files (spec:<stage>.md) for every
-  # shipped and dropped stage. The new layout stores these as spec/<stage>.md
-  # because Windows NTFS forbids ':' in filenames: the Node.js (Win32) API that
-  # Claude Code uses read spec:check.md as speccheck.md, so /spec:check was
-  # never registered and surfaced as "Did you mean speccheck?". The colon name
-  # is still reachable from this bash installer, so removal works here.
-  for stage in "${CLAUDE_ALIASES[@]}" "${STALE_CLAUDE_ALIASES[@]}" "${RETIRED_STAGES[@]}"; do
-    alias_command="$CLAUDE_COMMANDS_DIR/$SKILL_NAME:$stage.md"
-    remove_installer_owned "$alias_command"
-  done
-
-  # Sweep retired stages that shipped in the current subdirectory layout.
-  for stage in "${RETIRED_STAGES[@]}"; do
-    subdir_command="$CLAUDE_COMMANDS_DIR/$SKILL_NAME/$stage.md"
-    remove_installer_owned "$subdir_command"
-  done
-
-  # Write the stage commands under the subdirectory layout: spec/<stage>.md,
-  # which Claude Code resolves as /spec:<stage> on every platform.
-  for stage in "${CLAUDE_ALIASES[@]}"; do
-    alias_command="$CLAUDE_COMMANDS_DIR/$SKILL_NAME/$stage.md"
-    backup_existing "$alias_command"
-    write_claude_command "$SKILL_NAME:$stage" "$alias_command" "$stage"
-  done
-
   sweep_retired_claude_artifacts
+  sweep_retired_skill_dir "$CLAUDE_SKILLS_DIR" "spec-autorun"
 }
 
 # --- Pi native command surface (F4) -----------------------------------------
-# Pi registers <pi-root>/agent/prompts/*.md as native / commands: the
-# filename minus .md is the command name and the body substitutes $@
-# mechanically (Pi 1.2.0; end-to-end empirics in the F4 package evidence).
-# The colon layout spec:<stage>.md -> /spec:<stage> was validated on the
-# real binary; Pi loads direct .md children only, so Claude's subdirectory
-# workaround does not apply here. Frontmatter values are double-quoted
-# because stage descriptions contain ": " which breaks unquoted YAML
-# scalars and silently drops the whole template. Pi has no native Windows
-# support, so the NTFS colon restriction is a recorded limitation, not a
-# blocker. Templates are installer-generated artifacts and never enter the
-# export tree (same rule as Claude command files).
+# Pi registers <pi-root>/agent/prompts/spec.md as native /spec: the filename
+# minus .md is the command name and the body substitutes $@ mechanically.
+# Frontmatter values are double-quoted because descriptions contain ": " which
+# breaks unquoted YAML scalars. Templates are installer-generated artifacts
+# and never enter the export tree.
 pi_template_file() {
   local stage="$1"
   if [ "$stage" = "base" ]; then
@@ -1099,26 +940,16 @@ pi_write_template() {
   target_file="$(pi_template_file "$stage")"
   description="$(stage_description "$stage")"
   backup_existing "$target_file"
-  if [ "$stage" = "base" ]; then
-    write_file_from_stdin "$target_file" <<EOF_TEMPLATE
+  write_file_from_stdin "$target_file" <<EOF_TEMPLATE
 ---
 description: "$description"
 argument-hint: "[query]"
 ---
 Use the installed skill \`$SKILL_NAME\` for this request. Resume an active
-package from its disk state and \`spec.py next\`.
+package from its disk state and \`spec.py next\`; for quick/run/check work,
+follow the loop in \`references/exec.md\`.
 Forward user arguments unchanged: \$@
 EOF_TEMPLATE
-  else
-    write_file_from_stdin "$target_file" <<EOF_TEMPLATE
----
-description: "$description"
-argument-hint: "[stage arguments]"
----
-Use the installed skill \`$SKILL_NAME\` and follow the \`$stage\` contract. For run/check, drive the repair loop in \`references/exec.md\` before replying.
-Forward user arguments unchanged: \$@
-EOF_TEMPLATE
-  fi
   write_file_from_stdin "$target_file.spec-skill-install" <<EOF_MARKER
 installed_by=spec/install.sh
 target=spec
@@ -1129,22 +960,18 @@ EOF_MARKER
 pi_sweep_stale_templates() {
   # Stage retirement leaves installer-owned templates behind; user-owned
   # files never carry our marker and are left untouched.
-  local stage active=" base ${CLAUDE_ALIASES[*]} "
-  for stage in "${USER_STAGES[@]}" "${STALE_CLAUDE_ALIASES[@]}" "${RETIRED_STAGES[@]}"; do
-    case "$active" in
-      *" $stage "*) ;;
-      *) remove_installer_owned "$(pi_template_file "$stage")" ;;
-    esac
+  local stage
+  for stage in "${STALE_CLAUDE_ALIASES[@]}" "${RETIRED_STAGES[@]}"; do
+    remove_installer_owned "$(pi_template_file "$stage")"
   done
 }
 
 install_pi() {
   local runtime_dir="$1"
   local target="$PI_SKILLS_DIR/$SKILL_NAME"
-  local stage
   # Magpie-managed machine: adopt the shared entity instead of replacing Pi's
-  # link with a second copy. The prompt templates still land in Pi's own
-  # prompts directory — they are Pi-native command files, not skill payload.
+  # link with a second copy. The prompt template still lands in Pi's own
+  # prompts directory — it is a Pi-native command file, not skill payload.
   if [ -n "${INSTALL_ENTITY:-}" ] && [ "$(abs_path "$(dirname "$target")")/$SKILL_NAME" != "$INSTALL_ENTITY" ]; then
     log "Linking Pi skill to the shared install at $INSTALL_ENTITY"
     backup_existing "$target"
@@ -1157,12 +984,10 @@ install_pi() {
     write_install_manifest "pi" "$target"
     install_hooks_for "pi" "$runtime_dir" "$target"
   fi
-  log "Installing Pi prompt templates to $PI_PROMPTS_DIR (/spec, $(format_stage_aliases '/spec:' ', '))"
+  log "Installing Pi prompt template to $PI_PROMPTS_DIR (/spec)"
   pi_sweep_stale_templates
   pi_write_template "base"
-  for stage in "${CLAUDE_ALIASES[@]}"; do
-    pi_write_template "$stage"
-  done
+  sweep_retired_skill_dir "$PI_SKILLS_DIR" "spec-autorun"
 }
 
 install_skill_only_host() {
@@ -1450,10 +1275,10 @@ main() {
   INSTALL_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spec-skill-install.XXXXXX")"
   runtime_dir="$INSTALL_TEMP_DIR/runtime"
 
-  log "Install profile: $INSTALL_PROFILE — six-stage command kernel ($(printf '%s ' "${USER_STAGES[@]}" | sed 's/ $//'))"
+  log "Install profile: $INSTALL_PROFILE — single-entry /spec kernel"
 
   export_runtime "$PREPARED_SOURCE_DIR" "$runtime_dir"
-  CLAUDE_ALIASES=("${USER_STAGES[@]}")
+  CLAUDE_ALIASES=()
   check_name_collisions
   preflight_targets
   if [ "$PREFLIGHT_ONLY" = "1" ]; then
@@ -1478,6 +1303,7 @@ main() {
   local host link_path resolved_root shared_root
   for host in "${SKILL_ONLY_HOSTS[@]}"; do
     host_enabled "$host" || continue
+    sweep_retired_skill_dir "$(skill_dir_for "$host")" "spec-autorun"
     if skill_link_current "$host"; then
       link_path="$(skill_dir_for "$host")/$SKILL_NAME"
       log "$(host_label_for "$host") skill already current via symlink: $link_path -> $(readlink "$link_path")"
@@ -1498,11 +1324,11 @@ main() {
   log "Installed spec skill. Verify with:"
   if host_enabled claude; then
     log "  $PYTHON_BIN $CLAUDE_SKILLS_DIR/$SKILL_NAME/scripts/spec.py doctor"
-    log "  Claude Code commands: /spec, $(format_stage_aliases '/spec:' ', ')"
+    log "  Claude Code command: /spec"
   fi
   if host_enabled pi; then
     log "  $PYTHON_BIN $PI_SKILLS_DIR/$SKILL_NAME/scripts/spec.py doctor"
-    log "  Pi commands: /spec, $(format_stage_aliases '/spec:' ', ') — run /reload in Pi to pick up new prompts"
+    log "  Pi command: /spec — run /reload in Pi to pick up new prompts"
   fi
   for host in "${SKILL_ONLY_HOSTS[@]}"; do
     host_enabled "$host" || continue

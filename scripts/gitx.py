@@ -15,60 +15,45 @@ GIT_CONTEXT = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREF
 GIT_ENV_PREFIXES = ("GIT_CONFIG_", "GIT_OBJECT_DIRECTORY")
 GIT_ENV_EXACT = frozenset({"GIT_INDEX_FILE", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "SSH_ASKPASS", "GIT_SSH_COMMAND"})
 GIT_TRANSPORT = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "SSH_ASKPASS", "GIT_ASKPASS", "GIT_SSH_VARIANT"})
+LEGACY_GIT_HOOK_MARKER = b"SPEC_CHECK_ALL_SCRIPT"
 
 
 def clean_env(*, index_file: Path | None = None, remote: bool = False) -> dict[str, str]:
-    """Build a git environment without inherited repository context.
-
-    Local calls strip the transport variables too so a developer's SSH
-    overrides cannot silently redirect plumbing commands; remote calls
-    (push/fetch/ls-remote) keep them because the user's remote access may
-    depend on a custom key, port, proxy or askpass helper. Repository-context
-    and ``GIT_CONFIG_*`` injection stay stripped in both modes.
-    """
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in GIT_CONTEXT and key not in GIT_ENV_EXACT and not key.startswith(GIT_ENV_PREFIXES)
-    }
-    if remote:
-        env.update({key: os.environ[key] for key in GIT_TRANSPORT if key in os.environ})
-    else:
-        env = {key: value for key, value in env.items() if key not in GIT_TRANSPORT}
+    """Strip repo-context and GIT_CONFIG_* overrides; keep transport vars only for remote calls."""
+    strip = GIT_CONTEXT | GIT_ENV_EXACT | (frozenset() if remote else GIT_TRANSPORT)
+    env = {k: v for k, v in os.environ.items() if k not in strip and not k.startswith(GIT_ENV_PREFIXES)}
+    env.update({k: os.environ[k] for k in (GIT_TRANSPORT if remote else ()) if k in os.environ})
     return {**env, "GIT_OPTIONAL_LOCKS": "0", **({"GIT_INDEX_FILE": str(index_file)} if index_file else {})}
 
 
 def git(root: Path, *args: str, check: bool = True, remote: bool = False, **options) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=options.pop("text", True),
-        check=check,
-        env=options.pop("env", clean_env(remote=remote)),
-        **options,
-    )
-
-
-LEGACY_GIT_HOOK_MARKER = b"SPEC_CHECK_ALL_SCRIPT"  # in every Spec pre-commit/pre-push hook up to 2.2.0
+    text, env = options.pop("text", True), options.pop("env", clean_env(remote=remote))
+    cmd = ["git", "-C", str(root), *args]
+    return subprocess.run(cmd, capture_output=True, text=text, check=check, env=env, **options)
 
 
 def legacy_git_hooks(root: Path, *, retire: bool = False) -> list[str]:
-    """Spec Git hooks from 2.2.0 and earlier run a checker this runtime no longer ships; retire renames them."""
+    """Retire (rename) pre-v3 Spec Git hooks marked with LEGACY_GIT_HOOK_MARKER."""
     hooks = git(root, "rev-parse", "--git-path", "hooks", check=False).stdout.strip()
     found, stamp = [], time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + f".{time.time_ns() % 10**9:09d}Z"
-    for path in [root / hooks / name for name in ("pre-commit", "pre-push")] if hooks else []:
+    for path in [root / hooks / n for n in ("pre-commit", "pre-push")] if hooks else []:
         backup = path.with_name(f"{path.name}.spec-retired-{stamp}")
-        try:  # a hook that cannot be moved stays in place for doctor and the session note to report
+        try:
             if path.is_file() and LEGACY_GIT_HOOK_MARKER in path.read_bytes() and not (retire and backup.exists()):
                 found.append(path.rename(backup) if retire else path)
-        except OSError as exc:  # unreadable: never moved (ownership unproven); reported if Git would still run it
+        except OSError as exc:
             if isinstance(exc, PermissionError) and not retire and os.access(path, os.X_OK) and not path.is_dir():
                 found.append(path)
-    return [str(path) for path in found]
+    return [str(p) for p in found]
 
 
 def stdout(root: Path, *args: str) -> str:
     return git(root, *args).stdout.strip()
+
+
+def _maybe_out(root: Path, *args: str) -> str:
+    res = git(root, *args, check=False)
+    return res.stdout.strip() if res.returncode == 0 else ""
 
 
 @contextmanager
@@ -76,22 +61,17 @@ def temporary_index(root: Path, *, index_file: Path | None = None, revision: str
     """Copy the index stat cache; never publish snapshot objects to the repository."""
     objects = (root / stdout(root, "rev-parse", "--git-path", "objects")).resolve()
     with tempfile.TemporaryDirectory(prefix="spec-tree-") as folder:
-        index = Path(folder) / "index"
-        private = index.parent / "objects"
+        index, private = Path(folder) / "index", Path(folder) / "objects"
         private.mkdir()
         env = clean_env(index_file=index)
-        env.update(
-            GIT_OBJECT_DIRECTORY=str(private),
-            GIT_ALTERNATE_OBJECT_DIRECTORIES=json.dumps(str(objects), ensure_ascii=False),
-        )
+        env["GIT_OBJECT_DIRECTORY"] = str(private)
+        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = json.dumps(str(objects), ensure_ascii=False)
         if revision is not None:
             git(root, "-c", "core.splitIndex=false", "read-tree", revision, env=env)
+        elif (src := root / (index_file or stdout(root, "rev-parse", "--git-path", "index"))).exists():
+            shutil.copy2(src, index)
         else:
-            source = root / (index_file or stdout(root, "rev-parse", "--git-path", "index"))
-            if source.exists():
-                shutil.copy2(source, index)
-            else:
-                git(root, "-c", "core.splitIndex=false", "read-tree", "--empty", env=env)
+            git(root, "-c", "core.splitIndex=false", "read-tree", "--empty", env=env)
         yield env
 
 
@@ -99,27 +79,23 @@ def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
     """A private checkout for verifies that must not see unowned working files."""
     checkout = Path(env["GIT_INDEX_FILE"]).parent / "candidate"
 
-    def populate(source: Path, target: Path, source_tree: str, head_oid: str, extra: tuple[str, ...] = ()) -> None:
-        target.mkdir(exist_ok=True)
-        object_format = stdout(source, "rev-parse", "--show-object-format")
-        checkout_branch = branch(source) or "spec-candidate"
-        git(target, "init", "-q", f"--object-format={object_format}", "-b", checkout_branch)
-        real = (source / stdout(source, "rev-parse", "--git-path", "objects")).resolve()
-        alternates = target / ".git" / "objects" / "info" / "alternates"
-        alternates.write_text("\n".join((*extra, str(real))) + "\n", encoding="utf-8")
-        git(target, "update-ref", "HEAD", head_oid)
-        git(target, "read-tree", source_tree)
-        git(target, "checkout-index", "--all")
-        entries = git(target, "ls-files", "--stage", "-z", text=False).stdout.split(b"\0")
-        for entry in entries:
-            if not entry.startswith(b"160000 "):
-                continue
-            metadata, raw = entry.split(b"\t", 1)
-            submodule = source / os.fsdecode(raw)
-            if (submodule / ".git").exists():
-                sub_commit = metadata.split()[1].decode("ascii")
-                if git(submodule, "cat-file", "-e", f"{sub_commit}^{{commit}}", check=False).returncode == 0:
-                    populate(submodule, target / os.fsdecode(raw), sub_commit, sub_commit)
+    def populate(src: Path, dst: Path, src_tree: str, oid: str, extra: tuple[str, ...] = ()) -> None:
+        dst.mkdir(exist_ok=True)
+        fmt = stdout(src, "rev-parse", "--show-object-format")
+        git(dst, "init", "-q", f"--object-format={fmt}", "-b", branch(src) or "spec-candidate")
+        real = (src / stdout(src, "rev-parse", "--git-path", "objects")).resolve()
+        (dst / ".git/objects/info/alternates").write_text("\n".join((*extra, str(real))) + "\n", encoding="utf-8")
+        for cmd in (("update-ref", "HEAD", oid), ("read-tree", src_tree), ("checkout-index", "--all")):
+            git(dst, *cmd)
+        for entry in git(dst, "ls-files", "--stage", "-z", text=False).stdout.split(b"\0"):
+            if entry.startswith(b"160000 "):
+                meta, raw = entry.split(b"\t", 1)
+                sub, sub_oid = src / os.fsdecode(raw), meta.split()[1].decode("ascii")
+                has_oid = (sub / ".git").exists() and not git(
+                    sub, "cat-file", "-e", f"{sub_oid}^{{commit}}", check=False
+                ).returncode
+                if has_oid:
+                    populate(sub, dst / os.fsdecode(raw), sub_oid, sub_oid)
 
     populate(root, checkout, tree, commit, (env["GIT_OBJECT_DIRECTORY"],))
     (checkout / ".spec").mkdir(exist_ok=True)
@@ -127,52 +103,48 @@ def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
 
 
 def branch(root: Path) -> str:
-    result = git(root, "branch", "--show-current", check=False)
-    return result.stdout.strip() if result.returncode == 0 else ""
+    return _maybe_out(root, "branch", "--show-current")
 
 
 def toplevel(root: Path) -> Path | None:
-    result = git(root, "rev-parse", "--show-toplevel", check=False)
-    return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
+    return Path(out).resolve() if (out := _maybe_out(root, "rev-parse", "--show-toplevel")) else None
 
 
 def head(root: Path) -> str:
-    result = git(root, "rev-parse", "HEAD", check=False)
-    return result.stdout.strip() if result.returncode == 0 else ""
+    return _maybe_out(root, "rev-parse", "HEAD")
+
+
+def default_branch(root: Path) -> str:
+    """Resolve the local default branch without network access."""
+    ref = _maybe_out(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    if ref.startswith("origin/"):
+        return ref.removeprefix("origin/")
+    names = set(_maybe_out(root, "branch", "--format=%(refname:short)").splitlines())
+    return next((name for name in ("main", "master") if name in names), "")
 
 
 def worktrees(root: Path) -> list[dict]:
-    """Enumerate `git worktree list` entries as ``{path, branch}`` dicts."""
-    result = git(root, "worktree", "list", "--porcelain", check=False)
-    if result.returncode != 0:
-        return []
-    entries = []
-    current: dict | None = None
-    for line in result.stdout.splitlines() + [""]:
+    """Enumerate `git worktree list` entries with path, branch, and locked/prunable flags."""
+    entries, cur = [], None
+    for line in _maybe_out(root, "worktree", "list", "--porcelain").splitlines() + [""]:
         if line.startswith("worktree "):
-            current = {"path": Path(line.removeprefix("worktree ")), "branch": ""}
-        elif line.startswith("branch "):
-            if current is not None:
-                current["branch"] = line.removeprefix("branch ")
-        elif not line:
-            if current is not None:
-                entries.append(current)
-            current = None
+            cur = {"path": Path(line[9:]), "branch": ""}
+        elif cur is not None and line.startswith("branch "):
+            cur["branch"] = line[7:]
+        elif cur is not None and (key := line.split(" ", 1)[0]) in {"locked", "prunable"}:
+            cur[key] = True
+        elif not line and cur is not None:
+            entries.append(cur)
+            cur = None
     return entries
 
 
 def dirty_paths(root: Path, exclude: tuple[str, ...] = (".spec/",)) -> list[str]:
-    fields = git(root, "status", "--porcelain=v1", "--untracked-files=all", "-z").stdout.split("\0")
-    paths: set[str] = set()
-    index = 0
-    while index < len(fields):
-        field = fields[index]
-        index += 1
-        if not field:
-            continue
-        candidates = [field[3:]]
-        if "R" in field[:2] or "C" in field[:2]:
-            candidates.append(fields[index])
-            index += 1
-        paths.update(path for path in candidates if not any(path.startswith(prefix) for prefix in exclude))
+    fields, paths, i = git(root, "status", "--porcelain=v1", "--untracked-files=all", "-z").stdout.split("\0"), set(), 0
+    while i < len(fields):
+        f, i = fields[i], i + 1
+        if f:
+            extra = "R" in f[:2] or "C" in f[:2]
+            cands, i = ([f[3:], fields[i]] if extra else [f[3:]]), i + int(extra)
+            paths.update(p for p in cands if not any(p.startswith(prefix) for prefix in exclude))
     return sorted(paths)

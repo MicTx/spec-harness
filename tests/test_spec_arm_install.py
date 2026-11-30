@@ -189,10 +189,10 @@ def test_spec_arm_installs_skill_hooks_and_commands_inside_unit(spec_unit, load_
     unit_root = str(sandbox.root.resolve())
     home = sandbox.home.resolve()
 
-    # Skill + stage commands live under the unit HOME, not the operator's.
+    # Single /spec skill lives under the unit HOME with no /spec:<stage> command files.
     assert "spec" in probe["skills"]
     assert (home / ".claude" / "skills" / "spec" / "SKILL.md").is_file()
-    assert {"plan.md", "run.md", "check.md"} <= set(probe["commands_dir"])
+    assert probe["commands_dir"] == []
     assert probe["home"] == str(sandbox.home)
     # CLAUDE_CONFIG_DIR is the install target so the host loads the hooks.
     assert probe["config_dir"] == str(home / ".claude")

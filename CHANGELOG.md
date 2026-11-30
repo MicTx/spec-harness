@@ -4,6 +4,23 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.1.0] - 2026-11-30
+
+### Breaking
+
+- **Single `/spec` entry and `autorun` retirement**: `install.sh` now registers only `/spec` across all supported hosts, empties `USER_STAGES`/`CORE_STAGES`, moves the six former stage aliases and `autorun` into `RETIRED_STAGES`, removes generated `/spec:<stage>` command files and Pi stage prompts, and safely sweeps installer-owned legacy `spec-autorun` directories while sparing user-owned skills. Sub-intents (`/spec plan`, `/spec run`, `/spec repair`, `/spec check`, `/spec push`, `/spec doctor`, `/spec status`, `/spec purge`) route through the single `/spec` skill.
+
+### Added
+
+- **Post-closure hygiene and runtime excludes**: runtime ephemera (`/.spec/worktrees/`, `/.spec/cache/`, `/.spec/specs/*/state.json`) are excluded automatically in `.git/info/exclude`, closed packages clean up transient freeze/state artifacts, `spec.py doctor` audits stale worktrees/ignores/freezes (`--fix` sweeps safely), and bilingual `.gitignore` guides were added under `docs/`.
+- **Stable user-level hook launcher**: session hooks dispatch through `~/.local/share/spec-harness` (`spec-hook.sh` / `spec-hook.py`) with `doctor` health checks and degraded recovery hints.
+
+### Fixed
+
+- **Hook Stop/PreTool coherence and real smoke probes**: Stop continuation no longer falsely stalls after `unblock`, `amend`, `park-decision`, or non-terminal `park` entries, and `unblock` resets duplicate-failure checks for that task; completed `V4=commit` archives release normal Git commands while pending `V4=merge|push` archives keep guardrails until handoff completes; shell lexing strips heredoc bodies, splits newline commands, ignores external `-C`/`cd`/`--git-dir` repositories, and restricts `--no-verify`/`-n` checks to hook-bearing Git actions; `doctor` smoke checks run against an ephemeral `.git` + `.spec` repository.
+- **Planning, amendment, and root resolution**: fixed `plan-amend` deadlocks on `origin: support`/`emergent` and `--revise` dependencies, fixed worktree draft binding before dynamic probes, failed fast on pre-existing foreign staged files in `plan-go`, fixed `.git` boundary stopping in `resolve_root` and `_scope_covers` sub-globs, and cleaned obsolete `_quick_ui_path`.
+- **Evidence, routing, delivery preflight, and CLI cards**: aligned `LADDER[3]` with `unblock` and independent ready work, prevented stale gate ledgers or probes from masking failures, ran `push.preflight` before `final_batch`, enabled local `V4=merge` without a remote, and kept `Worktree:`, `diff`, `decide`, `purge`, and gap details visible within the 900-character brief budget.
+
 ## [3.0.1] - 2026-11-30
 
 ### Added

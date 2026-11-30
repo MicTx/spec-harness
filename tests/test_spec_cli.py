@@ -1,7 +1,8 @@
 import json
 import subprocess
+import sys
 
-from tests.v3_support import SLUG, cli, make_package, repo
+from tests.v3_support import SCRIPTS, SLUG, cli, make_package, repo
 
 
 def test_cli_resolves_root_and_slug_from_nested_directory(tmp_path):
@@ -15,12 +16,21 @@ def test_cli_resolves_root_and_slug_from_nested_directory(tmp_path):
 
 
 def test_user_command_surface():
+    import re
     from pathlib import Path
 
     skill = (Path(__file__).parents[1] / "SKILL.md").read_text()
-    for stage in ("/spec:plan", "/spec:run", "/spec:repair", "/spec:check", "/spec:push", "/spec:doctor"):
-        assert stage in skill
-    for retired in ("/spec:new", "/spec:done", "/spec:goal", "/spec:update", "/spec:organize", "/spec:status"):
+    for stage in ("plan", "run", "repair", "check", "push", "doctor"):
+        assert re.search(rf"/spec[: ]{stage}\b", skill)
+    for retired in (
+        "/spec:new",
+        "/spec:done",
+        "/spec:goal",
+        "/spec:update",
+        "/spec:organize",
+        "/spec:status",
+        "/spec:autorun",
+    ):
         assert retired not in skill
 
 
@@ -279,3 +289,28 @@ def test_next_discovers_local_unbound_packages(tmp_path):
     assert result.returncode != 0
     assert SLUG in result.stderr
     assert "local packages" in result.stderr
+
+
+def test_recheck_delivered_archive_and_emit_concise_decide_diff_purge(tmp_path):
+    repo(tmp_path)
+    make_package(tmp_path)
+    assert cli(tmp_path, "plan-go").returncode == 0
+    dec = subprocess.run(
+        [sys.executable, str(SCRIPTS / "spec.py"), "--root", str(tmp_path), "decide", "Prefer fast path"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert dec.returncode == 0 and "D1 (Decisions" in dec.stdout
+    diff_out = subprocess.run(
+        [sys.executable, str(SCRIPTS / "spec.py"), "--root", str(tmp_path), "diff"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert diff_out.returncode == 0 and "file(s)" in diff_out.stdout
+    assert cli(tmp_path, "verify", "task-value").returncode == 0
+    assert cli(tmp_path, "check").returncode == 0
+    recheck = cli(tmp_path, "check")
+    assert recheck.returncode == 0, recheck.stderr
+    assert json.loads(recheck.stdout)["state"] == "delivered"

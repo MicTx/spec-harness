@@ -36,7 +36,7 @@ LADDER = (
     "Read the failure output and make the smallest fix that could work.",
     "Build a minimal reproduction or add diagnostics instead of repeating the same edit.",
     "Compare the last green checkpoint and change implementation path.",
-    "No new evidence: park the task with evidence and continue any independent work.",
+    "Task blocked at failure cap; continue ready work, or run spec.py unblock <task> --reason '<new evidence>'.",
 )
 
 
@@ -241,4 +241,4 @@ def unblock_task(root: Path, slug: str, task_id: str, reason: str) -> dict:
         raise ValueError(f"task is not blocked: {task_id}")
     append_run(package, {"kind": "unblock", "task": task_id, "reason": reason, "ts": now()})
     _mirror_mark(package, task_id, " ")
-    return {"slug": slug, "task": task_id, "unblocked": True, "reason": reason}
+    return {"slug": slug, "task": task_id, "unblocked": True, "reason": reason, "next": route.next_card(root, slug)}

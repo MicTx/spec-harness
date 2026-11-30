@@ -32,7 +32,7 @@ def load(root: Path) -> dict[str, str]:
     path = primary_root(root) / ".spec" / "charter.md"
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
-            match = re.match(r"- (V\d+)\s+[^:]+:\s*([^|]+)", line)
+            match = re.match(r"- (V\d+)(?:\s+[^:]+)?:\s*([^|]+)", line)
             if match and match[1] in DEFAULTS:
                 result[match.group(1)] = match.group(2).strip()
     return result

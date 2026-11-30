@@ -20,8 +20,8 @@ for directory in (SCRIPTS, HOOKS):
 
 SHELLS = {"sh", "bash", "zsh", "dash"}
 WRAPPERS = {"command", "exec", "nohup", "sudo"}
-GIT_DENY = "Spec owns Git actions while a package is active; use spec.py verify/check or /spec:push."
-GIT_PROTECT = "Spec protects checkpointed work while a package is active; use spec.py verify/check or /spec:push."
+GIT_DENY = "Spec owns Git actions while a package is active; use spec.py verify/check or /spec push."
+GIT_PROTECT = "Spec protects checkpointed work while a package is active; use spec.py verify/check or /spec push."
 # Hard host ceiling for any injected context; the tier budget is usually lower.
 CONTEXT_LIMIT = 1500
 DELIVER_NEXT = "All work is verified — run spec.py check to deliver."
@@ -118,6 +118,57 @@ def _spec_branch(spec_path: Path, *, active: bool = False) -> str:
     return branch
 
 
+def _primary_root(spec_root: Path) -> Path:
+    git_dir = _git_dir(spec_root)
+    if git_dir and git_dir.parent.name == "worktrees" and git_dir.parent.parent.name == ".git":
+        return git_dir.parent.parent.parent
+    return spec_root
+
+
+def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
+    try:
+        spec_text = (child / "spec.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", spec_text, re.MULTILINE)
+    if not match:
+        charter_path = _primary_root(spec_root) / ".spec" / "charter.md"
+        if charter_path.is_file():
+            try:
+                c_text = charter_path.read_text(encoding="utf-8", errors="replace")
+                match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", c_text, re.MULTILINE)
+            except OSError:
+                match = None
+    finish = match.group(1).strip() if match else "commit"
+    rows: list[dict] = []
+    seen_files: set[Path] = set()
+    candidates = [
+        child / "runs.jsonl",
+        spec_root / ".spec" / "evidence" / "archive" / child.name / "runs.jsonl",
+        _primary_root(spec_root) / ".spec" / "evidence" / "archive" / child.name / "runs.jsonl",
+    ]
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen_files or not path.is_file():
+            continue
+        seen_files.add(resolved)
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    rows.append(row)
+        except (OSError, ValueError):
+            continue
+    for row in rows:
+        if row.get("kind") == "park-decision" and row.get("target") == "P0" and row.get("resolution") == "local-commit":
+            finish = "commit"
+    if finish not in {"merge", "push"}:
+        return False
+    return not any(row.get("kind") == "handoff" and row.get("finish") == finish for row in rows)
+
+
 def _binding_slugs(spec_root: Path) -> tuple[bool, bool]:
     """Return (active_bound, archived_bound) for the checked-out branch.
 
@@ -146,7 +197,7 @@ def _binding_slugs(spec_root: Path) -> tuple[bool, bool]:
     except OSError:
         archived_children = []
     for child in archived_children:
-        if child.is_dir() and _spec_branch(child / "spec.md") == branch:
+        if child.is_dir() and _spec_branch(child / "spec.md") == branch and _archived_pending_handoff(spec_root, child):
             archived = True
             break
     return active, archived
@@ -158,15 +209,54 @@ def _write_state(memory, package_dir: Path, values: dict) -> None:
     (package_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def _shell_segments(command: str) -> list[list[str]]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_-]*))")
+_HOOK_GIT_ACTIONS = frozenset({"commit", "push", "merge", "am", "cherry-pick", "rebase"})
+_BYPASS_VALUE_OPTS = frozenset(
+    {"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--author", "--date", "--fixup", "--squash", "--template"}
+)
+_BYPASS_SHORT_VALUE_CHARS = frozenset({"m", "F", "C", "c", "t"})
+
+
+def _strip_heredocs(command: str) -> str:
+    if "<<" not in command:
+        return command
+    lines = command.splitlines()
+    if len(lines) < 2:
+        return command
+    kept: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    for index, line in enumerate(lines):
+        if pending:
+            delim, strip_tabs = pending[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate == delim:
+                pending.pop(0)
+            continue
+        kept.append(line)
+        for match in _HEREDOC_RE.finditer(line):
+            delim = match.group(2) or match.group(3) or match.group(4) or ""
+            strip_tabs = bool(match.group(1))
+            if delim and any((rest.lstrip("\t") if strip_tabs else rest) == delim for rest in lines[index + 1 :]):
+                pending.append((delim, strip_tabs))
+    return "\n".join(kept)
+
+
+def _shell_segments(command: str, *, keep_parens: bool = False) -> list[list[str]]:
+    lexer = shlex.shlex(_strip_heredocs(command), posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
     tokens = list(lexer)
     segments: list[list[str]] = [[]]
     for token in tokens:
-        if token and all(char in ";&|()" for char in token):
+        if token and all(char in ";&|()\n" for char in token):
             if segments[-1]:
                 segments.append([])
+            if keep_parens:
+                for ch in token:
+                    if ch in "()":
+                        segments.append([ch])
+                if segments[-1]:
+                    segments.append([])
             continue
         segments[-1].append(token)
     return [segment for segment in segments if segment]
@@ -223,36 +313,174 @@ def _git_action(args: list[str]) -> str:
     return args[index] if index >= 0 else ""
 
 
-def _git_invocations(command: str, depth: int = 0) -> list[tuple[str, list[str]]]:
+def _nearest_git_root(path: Path) -> Path | None:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    for candidate in (resolved, *resolved.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _resolve_dir(base: Path | None, target: str) -> Path | None:
+    try:
+        candidate = Path(target)
+        if not candidate.is_absolute():
+            if base is None:
+                return None
+            candidate = base / candidate
+        resolved = candidate.resolve()
+        return resolved if resolved.is_dir() else None
+    except OSError:
+        return None
+
+
+def _is_external_git(args: list[str], cur_dir: Path | None, spec_root: Path | None) -> bool:
+    if spec_root is None:
+        return False
+    try:
+        spec_resolved = spec_root.resolve()
+    except OSError:
+        return False
+    spec_git = _git_dir(spec_resolved)
+    spec_git_resolved = spec_git.resolve() if spec_git else None
+    action_idx = _git_action_index(args)
+    global_args = args[:action_idx] if action_idx >= 0 else args
+    work_dir = cur_dir
+    git_dir_arg: str | None = None
+    index = 0
+    while index < len(global_args):
+        token = global_args[index]
+        if token == "-C" and index + 1 < len(global_args):
+            work_dir = _resolve_dir(work_dir, global_args[index + 1])
+            if work_dir is None:
+                return False
+            index += 2
+            continue
+        if token.startswith("-C") and len(token) > 2:
+            work_dir = _resolve_dir(work_dir, token[2:])
+            if work_dir is None:
+                return False
+            index += 1
+            continue
+        if token == "--git-dir" and index + 1 < len(global_args):
+            git_dir_arg = global_args[index + 1]
+            index += 2
+            continue
+        if token.startswith("--git-dir="):
+            git_dir_arg = token.split("=", 1)[1]
+            index += 1
+            continue
+        if token in {"-c", "--work-tree", "--namespace", "--exec-path", "--config-env"}:
+            index += 2
+            continue
+        index += 1
+    if git_dir_arg:
+        resolved_gd = _resolve_dir(work_dir or spec_resolved, git_dir_arg)
+        if (
+            resolved_gd is not None
+            and resolved_gd != spec_git_resolved
+            and spec_resolved not in (resolved_gd, *resolved_gd.parents)
+        ):
+            return True
+    if work_dir is not None and work_dir.is_dir():
+        nearest = _nearest_git_root(work_dir)
+        if nearest is None or nearest != spec_resolved:
+            return True
+    return False
+
+
+def _git_invocations(
+    command: str, spec_root: Path | None = None, cwd: str | Path | None = None, depth: int = 0
+) -> list[tuple[str, list[str]]]:
     if depth > 3:
         return []
     result: list[tuple[str, list[str]]] = []
-    for segment in _shell_segments(command):
+    initial_dir = _resolve_dir(None, str(cwd)) if cwd else None
+    if initial_dir is None and spec_root is not None:
+        initial_dir = spec_root.resolve()
+    dir_stack: list[Path | None] = [initial_dir]
+    for segment in _shell_segments(command, keep_parens=True):
+        if segment == ["("]:
+            dir_stack.append(dir_stack[-1])
+            continue
+        if segment == [")"]:
+            if len(dir_stack) > 1:
+                dir_stack.pop()
+            continue
         tokens = _strip_wrappers(segment)
         if not tokens:
             continue
-        if os.path.basename(tokens[0]) in SHELLS:
+        cmd_name = os.path.basename(tokens[0])
+        if cmd_name == "cd":
+            target_arg = (
+                tokens[2] if len(tokens) >= 3 and tokens[1] == "--" else (tokens[1] if len(tokens) >= 2 else "")
+            )
+            if target_arg and target_arg != "-":
+                resolved = _resolve_dir(dir_stack[-1], target_arg)
+                if resolved is not None:
+                    dir_stack[-1] = resolved
+            continue
+        if cmd_name in SHELLS:
             payload = _shell_payload(tokens)
             if payload:
-                result.extend(_git_invocations(payload, depth + 1))
+                result.extend(_git_invocations(payload, spec_root=spec_root, cwd=dir_stack[-1], depth=depth + 1))
             continue
-        if os.path.basename(tokens[0]) not in {"git", "git.exe"}:
+        if cmd_name not in {"git", "git.exe"}:
             continue
         args = tokens[1:]
+        if _is_external_git(args, dir_stack[-1], spec_root):
+            continue
         result.append((_git_action(args), args))
     return result
 
 
 def _git_bypass_reason(invocations: list[tuple[str, list[str]]]) -> str:
     for action, args in invocations:
-        if any(token == "--no-verify" or token.startswith("--no-verify=") for token in args):
-            return "Spec never permits Git --no-verify."
-        if action == "commit" and any(
-            token.startswith("-") and not token.startswith("--") and "n" in token[1:] for token in args
-        ):
-            return "Spec never permits Git commit -n/--no-verify."
-        if any(token.startswith("core.hooksPath=") for token in args) and "-c" in args:
-            return "Spec never permits overriding Git hooks."
+        action_idx = _git_action_index(args)
+        global_args = args[:action_idx] if action_idx >= 0 else args
+        gi = 0
+        while gi < len(global_args):
+            tok = global_args[gi]
+            if tok == "-c" and gi + 1 < len(global_args):
+                if global_args[gi + 1].lower().startswith("core.hookspath="):
+                    return "Spec never permits overriding Git hooks."
+                gi += 2
+                continue
+            if tok.startswith("-c") and len(tok) > 2 and tok[2:].lower().startswith("core.hookspath="):
+                return "Spec never permits overriding Git hooks."
+            if tok in {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}:
+                gi += 2
+                continue
+            gi += 1
+        if action not in _HOOK_GIT_ACTIONS or action_idx < 0:
+            continue
+        rest = args[action_idx + 1 :]
+        i = 0
+        while i < len(rest):
+            token = rest[i]
+            if token == "--":
+                break
+            if token in _BYPASS_VALUE_OPTS:
+                i += 2
+                continue
+            if any(token.startswith(opt + "=") for opt in _BYPASS_VALUE_OPTS if opt.startswith("--")):
+                i += 1
+                continue
+            if token == "--no-verify" or token.startswith("--no-verify="):
+                return "Spec never permits Git --no-verify."
+            if token.startswith("-") and not token.startswith("--"):
+                for pos in range(1, len(token)):
+                    ch = token[pos]
+                    if ch in _BYPASS_SHORT_VALUE_CHARS:
+                        if pos + 1 == len(token):
+                            i += 1
+                        break
+                    if ch == "n" and action == "commit":
+                        return "Spec never permits Git commit -n/--no-verify."
+            i += 1
     return ""
 
 
@@ -294,14 +522,14 @@ def _git_destructive_reason(invocations: list[tuple[str, list[str]]]) -> str:
 
 def _raw_git_scan(command: str) -> dict:
     """Conservative raw-text facts about a command shlex could not lex."""
-    text = command.lower()
+    text = _strip_heredocs(command).lower()
     return {
         "git": bool(re.search(r"\bgit\b", text)),
-        "commit_push": bool(re.search(r"\bgit\b[^;&|]*\b(commit|push)\b", text)),
-        "bypass": bool(re.search(r"--no-verify|core\.hookspath|\bgit\b[^;&|]*\bcommit\b[^;&|]*\s-n\b", text)),
+        "commit_push": bool(re.search(r"\bgit\b[^;&|\n]*\b(commit|push)\b", text)),
+        "bypass": bool(re.search(r"--no-verify|core\.hookspath|\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*\s-n\b", text)),
         "destructive": bool(
             re.search(
-                r"\breset\b[^;&|]*--hard|\bclean\b[^;&|]*-[a-z]*f|\bstash\b|\bbranch\b[^;&|]*-[a-z]*d|\bworktree\b[^;&|]*\bremove\b",
+                r"\breset\b[^;&|\n]*--hard|\bclean\b[^;&|\n]*-[a-z]*f|\bstash\b|\bbranch\b[^;&|\n]*-[a-z]*d|\bworktree\b[^;&|\n]*\bremove\b",
                 text,
             )
         ),
@@ -389,6 +617,12 @@ def _new_execution_evidence(current: dict, prior: list[dict]) -> bool:
         return False
     if current.get("exit") == 0:
         return bool(current.get("checkpoint"))
+    task_id = current.get("task")
+    for idx in range(len(prior) - 1, -1, -1):
+        row = prior[idx]
+        if row.get("kind") == "unblock" and row.get("task") == task_id:
+            prior = prior[idx + 1 :]
+            break
     fields = ("tree_fp", "sig")
     if not all(current.get(field) for field in fields):
         return False
@@ -405,14 +639,14 @@ def _replan_reason(route, root: Path, slug: str, brief: dict, task: str) -> str:
     """Ask the agent to plan from evidence without changing goal, proof or authority."""
     goal = str(brief.get("goal") or "").removeprefix("goal:").strip()
     scoped = [item for item in brief.get("criteria", []) if item.get("task") == task and not item.get("passed")]
-    acceptance = "; ".join(_short_line(f"{item['id']} {item['text']}", 112) for item in scoped[:2])
+    acceptance = "; ".join(_short_line(f"{item['id']} {item['text']}", 72) for item in scoped[:2])
     lines = [REPLAN_NEXT, f"Evidence: .spec/specs/{slug}/runs.jsonl"]
     if goal:
-        lines.append("Goal: " + _short_line(goal, 140))
+        lines.append("Goal: " + _short_line(goal, 90))
     if acceptance:
         lines.append("Criteria: " + acceptance)
     if task:
-        lines.append(f"Task: {_short_line(task, 80)}. Test a new hypothesis or finish an independent ready card.")
+        lines.append(f"Task: {_short_line(task, 60)}. Test a new hypothesis or finish an independent ready card.")
     prefix = "\n".join(lines)
     next_step = route.brief(root, slug, projection=brief, budget=route.BRIEF_BUDGET - len(prefix) - 1)
     return (prefix + "\n" + next_step)[: route.BRIEF_BUDGET]
@@ -430,14 +664,24 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
     elif event.get("continuing"):
         return Action()
     pending = "pending" in event
+    exec_kinds = {"run", "gate"}
     index = next(
         (
             i
             for i in range(len(rows) - 1, start - 1, -1)
-            if rows[i].get("kind", "run") in STOP_EVIDENCE and not rows[i].get("probe")
+            if rows[i].get("kind", "run") in exec_kinds and not rows[i].get("probe")
         ),
         None,
     )
+    if index is None:
+        index = next(
+            (
+                i
+                for i in range(len(rows) - 1, start - 1, -1)
+                if rows[i].get("kind", "run") in STOP_EVIDENCE and not rows[i].get("probe")
+            ),
+            None,
+        )
     # A pending snapshot can be updated independently of whether Stop resumes.
     if index is None and not pending:
         if consumed and not _session_id(event) and not event.get("continuing"):
@@ -448,14 +692,16 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
         memory.snapshot_write(directory, event, brief)
     if index is None or brief["state"] == "plan":
         return Action()
-    action = _settle(route, root, slug, brief, rows[index], rows[:index])
+    action = _settle(route, root, slug, brief, rows[index], rows[:index], after_rows=rows[index + 1 :])
     _write_state(
         memory, directory, {"stop_evidence": len(rows), "stop_session": _session_id(event) if action.block else None}
     )
     return action
 
 
-def _settle(route, root: Path, slug: str, brief: dict, current: dict, prior: list[dict]) -> Action:
+def _settle(
+    route, root: Path, slug: str, brief: dict, current: dict, prior: list[dict], *, after_rows: list[dict] = ()
+) -> Action:
     state = brief["state"]
     if state == "parked-only":
         context = (
@@ -467,6 +713,12 @@ def _settle(route, root: Path, slug: str, brief: dict, current: dict, prior: lis
     blocked = brief["recovery"].get("blocked")
     if state == "stalled" and blocked:
         return Action(context=("stalled: " + route.brief(root, slug, projection=brief))[: route.BRIEF_BUDGET])
+    kind = current.get("kind", "run")
+    if kind in {"unblock", "amend", "park-decision"} or (kind == "park" and state in {"run", "deliver"}):
+        return Action(
+            block=True,
+            reason=DELIVER_NEXT if state == "deliver" else route.brief(root, slug, projection=brief),
+        )
     if (
         current.get("blocked")
         and brief.get("ready")
@@ -477,6 +729,11 @@ def _settle(route, root: Path, slug: str, brief: dict, current: dict, prior: lis
     ):
         return Action(block=True, reason=route.brief(root, slug, projection=brief))
     if not _new_execution_evidence(current, prior):
+        if state in {"run", "deliver"} and any(r.get("kind") in {"unblock", "amend"} for r in after_rows):
+            return Action(
+                block=True,
+                reason=DELIVER_NEXT if state == "deliver" else route.brief(root, slug, projection=brief),
+            )
         return Action(
             context="stalled: no new execution evidence; report the blocker and do not ask the user to choose a fix."
         )
@@ -532,7 +789,7 @@ def _pre_tool(event: dict) -> Action:
     if spec_root is None:
         return Action()
     try:
-        invocations = _git_invocations(command)
+        invocations = _git_invocations(command, spec_root=spec_root, cwd=event.get("cwd"))
     except Exception:
         return _pre_tool_fallback(event, spec_root)
     bypass = _git_bypass_reason(invocations)
@@ -607,6 +864,10 @@ def handle(name: str, event: dict) -> Action:
         _, spec, _ = package.read_package(root, slug)
         if name == "prompt" and not _begin_prompt(memory, package, directory, event, brief):
             return Action()
+        if name == "start":
+            session = _session_id(event)
+            if session:
+                memory.prompt_fresh(directory, session, memory.prompt_token(directory, brief))
         # One decision, one card: the route renderer owns the brief budget
         # and its priority order, so each event computes one route projection.
         card = route.next_card(root, slug, projection=brief)
@@ -648,7 +909,14 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 action = Action()
             if action.deny:
-                print(json.dumps({"decision": "block", "reason": action.reason}, ensure_ascii=False))
+                try:
+                    from adapters import encode
+
+                    out = encode(args.host, "pre_tool", action)
+                except Exception:
+                    out = {"decision": "block", "reason": action.reason}
+                if out:
+                    print(json.dumps(out, ensure_ascii=False))
         return 0
     return 0
 

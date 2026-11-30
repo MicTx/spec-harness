@@ -220,7 +220,19 @@ def test_missing_runtime_degrades_with_exit_zero_and_diagnostic_only_inside_spec
     start = _invoke(["/bin/sh", str(launcher)], spec_repo, json.dumps({"cwd": str(spec_repo)}), event="start", env=env)
     assert start.returncode == 0
     body = json.loads(start.stdout)
-    assert "/spec:doctor" in body["hookSpecificOutput"]["additionalContext"]
+    assert "/spec doctor" in body["hookSpecificOutput"]["additionalContext"]
 
     stop = _invoke(["/bin/sh", str(launcher)], spec_repo, json.dumps({"cwd": str(spec_repo)}), event="stop", env=env)
     assert stop.returncode == 0 and stop.stdout == ""
+
+
+def test_smoke_probe_detects_broken_dispatcher(tmp_path):
+    sys.path.insert(0, str(ROOT / "hooks"))
+    import hook_health
+
+    broken = tmp_path / "broken_hook.py"
+    broken.write_text("def oops(:\n", encoding="utf-8")
+    assert hook_health._smoke_json_command(f"{sys.executable} {broken} --host claude start") is False
+    ok = tmp_path / "ok_hook.py"
+    ok.write_text("import sys; sys.stdin.read()\n", encoding="utf-8")
+    assert hook_health._smoke_json_command(f"{sys.executable} {ok} --host claude start") is True

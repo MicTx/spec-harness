@@ -18,7 +18,7 @@ import local_evidence
 
 SLUG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_[a-z0-9][a-z0-9_-]*$")
 TASK_RE = re.compile(r"^-\s*\[([ x!>])\]\s+(.+)$")
-TASK_BLOCK_RE = re.compile(r"(?ms)^-\s*\[([ x!>])\]\s+(.+?)\n(.*?)(?=^-\s*\[[ x!>]\]\s+|\Z)")
+TASK_BLOCK_RE = re.compile(r"(?ms)^-\s*\[([ x!>])\]\s+(.+?)\n(.*?)(?=^-\s*\[[ x!>]\]\s+|^##\s+|\Z)")
 PROTECTED = {"main", "master", "develop"}
 
 
@@ -31,6 +31,8 @@ def resolve_root(start: str | Path = ".") -> Path:
     for candidate in (current, *current.parents):
         if (candidate / ".spec" / "specs").is_dir():
             return candidate
+        if (candidate / ".git").exists():
+            break
     raise ValueError("no .spec/specs tree found from the current directory")
 
 
@@ -177,7 +179,7 @@ def worktree_packages(root: Path) -> list[dict]:
     return found
 
 
-def resolve_slug(root: Path, explicit: str | None = None) -> str:
+def resolve_slug(root: Path, explicit: str | None = None, *, allow_unbound: bool = False) -> str:
     packages = sorted(path.name for path in specs_root(root).iterdir() if path.is_dir() and path.name != "archive")
     if explicit:
         if explicit not in packages:
@@ -196,6 +198,16 @@ def resolve_slug(root: Path, explicit: str | None = None) -> str:
     if not branch and len(packages) == 1 and gitx.toplevel(root) is None:
         return packages[0]
     if not matches:
+        if allow_unbound:
+            unbound = [
+                s
+                for s in packages
+                if (p := specs_root(root) / s / "spec.md").is_file()
+                and "spec-format: 3" in (t := p.read_text(encoding="utf-8"))
+                and not re.search(r"(?m)^- branch:", t)
+            ]
+            if len(unbound) == 1:
+                return unbound[0]
         elsewhere = worktree_packages(root)
         hint = ""
         if packages:
@@ -315,12 +327,8 @@ def repair_origin(spec: str) -> str:
 
 
 def parse_charter(spec: str) -> dict[str, str]:
-    result = {}
-    for line in section(spec, "Charter"):
-        match = re.match(r"V(\d+)\s+([^:]+):\s*([^|]+)", line)
-        if match:
-            result[f"V{match.group(1)}"] = match.group(3).strip()
-    return result
+    pattern = re.compile(r"V(\d+)(?:\s+[^:]+)?:\s*([^|]+)")
+    return {f"V{m[1]}": m[2].strip() for line in section(spec, "Charter") if (m := pattern.match(line))}
 
 
 def frozen_charter(directory: Path, spec: str) -> dict[str, str]:
@@ -653,6 +661,19 @@ def seal_freeze(directory: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("x", encoding="ascii") as stream:
         stream.write(digest + "\n")
+
+
+def clear_freeze(root: Path, slug: str) -> bool:
+    """Remove an obsolete standard freeze sentinel and prune its empty parent."""
+    target = _freeze_path(package_dir(root, slug))
+    if not target.is_file():
+        return False
+    target.unlink()
+    try:
+        target.parent.rmdir()
+    except OSError:
+        pass
+    return True
 
 
 def _freeze_valid(directory: Path, baseline: dict) -> bool:
@@ -1036,7 +1057,7 @@ def frozen_commands(directory: Path, spec: str, records: list[Task], *, legacy: 
     if "task_boundaries" in baseline and any(
         task.id in frozen and list(task.globs) != baseline["task_boundaries"].get(task.id) for task in records
     ):
-        errors.append("task boundary changed after plan-go; use an authorized plan-amend")
+        errors.append("task boundary changed after plan-go; add a new task via plan-amend")
     if "task_depends" in baseline and any(
         task.id in frozen and list(task.depends_on) != baseline["task_depends"].get(task.id) for task in records
     ):

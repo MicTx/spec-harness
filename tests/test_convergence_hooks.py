@@ -428,3 +428,16 @@ def test_cursor_release_sends_no_follow_up():
 
     assert encode("cursor", "stop", spec_hook.Action(context="stalled: done")) == {}
     assert encode("cursor", "stop", spec_hook.Action(block=True, reason="go")) == {"followup_message": "go"}
+
+
+def test_unblock_resets_stop_antithrash_and_trailing_metadata_resumes(tmp_path: Path) -> None:
+    _failing(tmp_path, NOISY)
+    for _ in range(4):
+        assert cli(tmp_path, "verify", "task-value").returncode == 1
+    assert cli(tmp_path, "unblock", "task-value", "--reason", "retry after diagnosis").returncode == 0
+    unblock_stop = _stop(tmp_path)
+    assert unblock_stop.block and "task-value" in unblock_stop.reason
+
+    assert cli(tmp_path, "verify", "task-value").returncode == 1
+    retry_stop = _stop(tmp_path)
+    assert retry_stop.block and "Replan from the evidence" in retry_stop.reason

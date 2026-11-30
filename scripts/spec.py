@@ -30,24 +30,29 @@ def parser() -> argparse.ArgumentParser:
     inherited.add_argument("--slug", default=argparse.SUPPRESS)
     inherited.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     commands = result.add_subparsers(dest="command", required=True)
-    lint = commands.add_parser("plan-lint", parents=[inherited])
-    lint.add_argument("--static", action="store_true")
-    commands.add_parser("plan-go", parents=[inherited])
-    quick = commands.add_parser("quick", parents=[inherited], help="freeze an in-place small fix")
-    quick.add_argument("goal")
-    quick.add_argument("--done")
-    quick.add_argument("--path", action="append", required=True)
-    quick.add_argument("--verify", required=True)
-    amend = commands.add_parser("plan-amend", parents=[inherited])
+
+    def sub(name: str, **kw):
+        return commands.add_parser(name, parents=[inherited], **kw)
+
+    for name in ("next", "status", "list", "diff", "done", "push", "plan-go"):
+        sub(name)
+    sub("plan-lint").add_argument("--static", action="store_true")
+    quick = sub("quick", help="freeze an in-place small fix")
+    for flag, kw in (
+        ("goal", {}),
+        ("--done", {}),
+        ("--path", {"action": "append", "required": True}),
+        ("--verify", {"required": True}),
+    ):
+        quick.add_argument(flag, **kw)
+    amend = sub("plan-amend")
     amend.add_argument("--file", required=True)
     amend.add_argument("--revise", action="store_true")
     amend.add_argument("--by", default="")
-    for command in ("next", "status", "list", "diff", "done", "push"):
-        commands.add_parser(command, parents=[inherited])
-    verify = commands.add_parser("verify", parents=[inherited])
+    verify = sub("verify")
     verify.add_argument("tasks", nargs="*")
     verify.add_argument("--all", action="store_true")
-    decide = commands.add_parser("decide", parents=[inherited])
+    decide = sub("decide")
     decide.add_argument("text", nargs="?")
     decide.add_argument("--fork")
     decide.add_argument("--by", default="V1")
@@ -55,14 +60,12 @@ def parser() -> argparse.ArgumentParser:
     decide.add_argument("--resolve", metavar="P_ID")
     decide.add_argument("--choice", choices=("wait", "resolve", "local-commit"))
     decide.add_argument("--reversal")
-    unblock = commands.add_parser("unblock", parents=[inherited])
+    unblock = sub("unblock")
     unblock.add_argument("task_id")
     unblock.add_argument("--reason", required=True)
-    check = commands.add_parser("check", parents=[inherited])
-    check.add_argument("--check-only", action="store_true")
-    purge = commands.add_parser("purge", parents=[inherited])
-    purge.add_argument("--check", action="store_true")
-    doctor = commands.add_parser("doctor", parents=[inherited])
+    sub("check").add_argument("--check-only", action="store_true")
+    sub("purge").add_argument("--check", action="store_true")
+    doctor = sub("doctor")
     doctor.add_argument("--fix", action="store_true")
     doctor.add_argument("--host", action="append", default=[])
     return result
@@ -109,6 +112,9 @@ def delivery_check(root: Path, slug: str, args: argparse.Namespace, *, recover: 
         if recover:
             result = done.recover_archive(root, slug)
             if result is None:
+                card = route.archived_card(root)
+                if card and card.get("archived"):
+                    return {**card, "passed": card["state"] == "delivered", "errors": [], "findings": [], "next": card}
                 raise ValueError(f"no interrupted archive to resume: {slug}")
         elif probe:
             result = gate.compute(root, slug)
@@ -123,6 +129,8 @@ def delivery_check(root: Path, slug: str, args: argparse.Namespace, *, recover: 
                 gate.record(root, slug, result, probe=probe)
             except DELIVERY_ERRORS:
                 pass
+    if result.get("archived"):
+        return result
     if not result.get("archive"):
         try:
             result["next"] = route.next_card(root, slug)
@@ -135,10 +143,11 @@ def delivery_check(root: Path, slug: str, args: argparse.Namespace, *, recover: 
         return result
     finish = result["finish"]
     if finish in {"merge", "push"}:
+        local_archive = result.get("local_archive")
         try:
             result["push"] = push.deliver(root, slug, push_enabled=finish == "push")
-            if finish == "merge":
-                package.append_run(Path(result["archive"]), {"kind": "handoff", "finish": finish, "ts": package.now()})
+            if local_archive and Path(local_archive).is_dir():
+                package.append_run(Path(local_archive), {"kind": "handoff", "finish": finish, "ts": package.now()})
         except DELIVERY_ERRORS as exc:
             result["push"] = {"error": str(exc)}
             gate.add(result, gate.finding("handoff-error", str(exc), action="retry-handoff"))
@@ -153,8 +162,12 @@ def emit(args: argparse.Namespace, result: dict) -> None:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
-    for gap in result.get("gaps", [])[:4]:
-        print(f"{gap['rule']}: {gap['detail']}")
+    gaps = result.get("gaps", [])
+    for gap in gaps[:4]:
+        who = f"[{gap['task']}] " if gap.get("task") else ""
+        print(f"{gap['rule']}: {who}{gap['detail']}")
+    if len(gaps) > 4:
+        print(f"... and {len(gaps) - 4} more gap(s); run with --json.")
     card = result.get("next")
     if args.command == "quick" and result.get("ready"):
         print(f"{result['slug']}: ready\nEdit the scoped files here, then run spec.py check.")
@@ -162,7 +175,7 @@ def emit(args: argparse.Namespace, result: dict) -> None:
         data = dict(card if isinstance(card, dict) else result)
         if "worktree" in result:
             data["worktree"] = result["worktree"]
-        print(route.render_brief(data, route.BRIEF_BUDGET if "packages" in result else 460))
+        print(route.render_brief(data, route.BRIEF_BUDGET))
         if isinstance(result.get("packages"), list):
             archived = [entry["slug"] for entry in result["packages"] if entry["archived"]]
             latest = f", latest {archived[-1]}" if archived else ""
@@ -172,6 +185,17 @@ def emit(args: argparse.Namespace, result: dict) -> None:
             print(f"{entry['slug']}: {entry['tasks']['checked']}/{entry['tasks']['total']} tasks; {entry['branch']}")
         if not result["packages"]:
             print("No packages.")
+    elif "section" in result and "id" in result:
+        print(f"{result['id']} ({result['section']}, by {result['by']})")
+    elif "files" in result and "task_ids" in result:
+        files = ", ".join(f"{f['status']} {f['path']}" for f in result["files"][:8]) or "none"
+        tids = result["task_ids"]
+        print(
+            f"{result['slug']}: {len(result['files'])} file(s) ({files}); +{len(tids['added'])}/-{len(tids['removed'])}"
+        )
+    elif "tracked_before" in result:
+        t0, t1 = result["tracked_before"], result["tracked_after"]
+        print(f"purge: local={result['local_mode']}, tracked={t0}->{t1}, files={result['files_on_disk']}")
     else:
         status = "ready" if result.get("ready", result.get("passed", True)) else "blocked"
         print(f"{result.get('slug') or args.command}: {status}")
@@ -183,18 +207,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "doctor":
             import doctor
 
-            options = ["--root", args.root] + (["--fix"] if args.fix else [])
-            for host in args.host:
-                options.extend(("--host", host))
-            return doctor.main(options)
+            return doctor.main(
+                ["--root", args.root] + (["--fix"] if args.fix else []) + [a for h in args.host for a in ("--host", h)]
+            )
         if args.command in {"purge", "quick"}:
-            root = gitx.toplevel(Path(args.root))
-            if root is None:
+            if (root := gitx.toplevel(Path(args.root))) is None:
                 raise ValueError(f"{args.command} requires a Git checkout")
-            if args.command == "purge":
-                result = local_evidence.purge(root, dry_run=args.check)
-            else:
-                result = plan.start_quick(root, args.slug, args.goal, args.done or args.goal, args.path, args.verify)
+            result = (
+                local_evidence.purge(root, dry_run=args.check)
+                if args.command == "purge"
+                else plan.start_quick(root, args.slug, args.goal, args.done or args.goal, args.path, args.verify)
+            )
             emit(args, result)
             return 0 if result.get("ready", True) else 1
         root = package.resolve_root(args.root)
@@ -203,11 +226,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"spec: retired a legacy Spec Git hook: {retired}", file=sys.stderr)
             if gitx.legacy_git_hooks(root):
                 print("spec: a legacy Spec Git hook could not be retired; run spec.py doctor", file=sys.stderr)
-        if args.command == "list":
-            emit(args, {"packages": package.inventory(root)})
-            return 0
-        if args.command == "status":
-            emit(args, dict(route.status_card(root), packages=package.inventory(root)))
+        if args.command in {"list", "status"}:
+            inv = package.inventory(root)
+            emit(args, {"packages": inv} if args.command == "list" else dict(route.status_card(root), packages=inv))
             return 0
         recover = False
         if args.command == "push":
@@ -215,40 +236,33 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "next":
             try:
                 slug = package.resolve_slug(root, args.slug)
+                result = route.next_card(root, slug)
             except ValueError:
-                archived = route.archived_card(root) if args.slug is None else None
-                if archived is None:
+                if args.slug is not None or (result := route.archived_card(root)) is None:
                     raise
-                emit(args, archived)
-                return 0
+            emit(args, result)
+            return 0
         else:
             try:
-                slug = package.resolve_slug(root, args.slug)
+                slug = package.resolve_slug(root, args.slug, allow_unbound=args.command in {"plan-lint", "plan-go"})
             except ValueError as exc:
-                if args.command != "done" and (args.command != "check" or args.check_only):
+                if (
+                    args.command != "done" and (args.command != "check" or args.check_only)
+                ) or "multiple active packages" in str(exc):
                     raise
-                if "multiple active packages" in str(exc):
-                    raise
-                slug = package.resolve_archived_slug(root, args.slug)
-                recover = True
-        if args.command == "next":
-            result = route.next_card(root, slug)
-        elif args.command == "diff":
+                slug, recover = package.resolve_archived_slug(root, args.slug), True
+        if args.command == "diff":
             result = package.revision_summary(root, slug)
         elif args.command == "plan-lint":
             result = plan.lint(root, slug, static=args.static)
         elif args.command == "plan-go":
             result = plan.go(root, slug)
-            next_root = Path(result["worktree"]) if result.get("worktree") else root
-            result["next"] = route.next_card(next_root, slug)
+            result["next"] = route.next_card(Path(result["worktree"]) if result.get("worktree") else root, slug)
         elif args.command == "plan-amend":
-            amendment = Path(args.file)
-            if not amendment.is_absolute():
-                amendment = root / amendment
+            amendment = Path(args.file) if Path(args.file).is_absolute() else root / args.file
             result = plan.amend(root, slug, amendment.read_text(encoding="utf-8"), revise=args.revise, by=args.by)
         elif args.command == "verify":
-            selected = None if args.all else args.tasks
-            result = evidence.run_tasks(root, slug, selected)
+            result = evidence.run_tasks(root, slug, None if args.all else args.tasks)
         elif args.command == "unblock":
             result = evidence.unblock_task(root, slug, args.task_id, args.reason)
         elif args.command == "decide":
@@ -259,15 +273,14 @@ def main(argv: list[str] | None = None) -> int:
             archived, spec, _ = package.read_archived_package(root, slug)
             finish, _ = package.effective_finish(archived, spec)
             merge_pending = finish == "merge" and not package.handoff_completed(archived, "merge")
+            local_mode = local_evidence.is_local(root)
+            handoff_dir = package.primary_root(root) / ".spec" / "specs" / "archive" / slug if local_mode else archived
             result = push.deliver(root, slug, push_enabled=not merge_pending)
-            if merge_pending:
-                package.append_run(archived, {"kind": "handoff", "finish": "merge", "ts": package.now()})
-            result["next"] = route.completion_card(slug, "merge" if merge_pending else "push")
-        else:
-            raise ValueError("unknown command")
+            finish_mode = "merge" if merge_pending else "push"
+            if local_mode and handoff_dir.is_dir():
+                package.append_run(handoff_dir, {"kind": "handoff", "finish": finish_mode, "ts": package.now()})
+            result["next"] = route.completion_card(slug, finish_mode)
         emit(args, result)
-        if args.command == "next":
-            return 0
         if args.command == "check" and args.check_only:
             return 0 if result.get("passed", False) else 1
         return 0 if result.get("ready", result.get("passed", True)) else 1

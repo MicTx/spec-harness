@@ -26,13 +26,13 @@ def test_references_question_budget():
 
 
 def test_surfaces_direct_autonomy():
-    installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+    exec_ref = (ROOT / "references/exec.md").read_text(encoding="utf-8")
     hook = (ROOT / "hooks/spec_hook.py").read_text(encoding="utf-8")
     router = (ROOT / "scripts/route.py").read_text(encoding="utf-8")
     agents_path = ROOT / "AGENTS.md"
-    assert "decided by V1 and logged, not asked" in installer
+    assert "Decide reversible in-scope changes by V1" in exec_ref
     assert "do not ask the user to choose" in hook
     assert "only parked items reach the user" in router
     if agents_path.is_file() or not (ROOT / "PUBLIC_MANIFEST.json").is_file():
         agents_md = agents_path.read_text(encoding="utf-8")
-        assert "plan run repair check push doctor" in agents_md
+        assert all(f"/spec {intent}" in agents_md for intent in ("plan", "run", "repair", "check", "push", "doctor"))

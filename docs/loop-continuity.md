@@ -95,7 +95,7 @@ or quality gains from running the external plugin.
 
 Current Pi consumes `agent_before_settle` to request continuation without a
 fake user turn. Claude-style Stop adapters honor reentry protection. Hosts
-without continuation use the loop in the current `/spec:check` turn. A config
+without continuation use the loop in the current `/spec check` turn. A config
 file alone does not prove a host emits events. The DSH adapter declares
 only `pre_tool` and `stop`. The inspected DSH 0.2.2-rc.3 application does not
 bundle the optional Claude hooks bridge; this observation says nothing about

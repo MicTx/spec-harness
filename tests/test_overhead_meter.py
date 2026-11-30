@@ -86,7 +86,7 @@ def test_byte_metrics_measure_the_active_package(overhead, tmp_path):
 
 
 def test_full_run_with_shipped_budget_exits_zero():
-    result = run_meter("--runs", "1", timeout=600)
+    result = run_meter("--runs", "3", timeout=600)
     payload = json.loads(result.stdout)
     assert result.returncode == 0, (result.stderr, payload["violations"])
     assert payload["violations"] == []

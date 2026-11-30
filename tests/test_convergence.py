@@ -104,7 +104,7 @@ def test_noisy_repeated_failure_converges_and_blocks_on_fourth(tmp_path):
     assert "smallest fix" in directives[0]
     assert "minimal reproduction" in directives[1]
     assert "change implementation path" in directives[2]
-    assert "park the task" in directives[3]
+    assert "blocked at failure cap" in directives[3].lower()
     assert "- [!] Change value" in (package / "tasks.md").read_text()
 
 
@@ -121,7 +121,7 @@ def test_distinct_failures_escalate_and_stop_at_the_task_limit(tmp_path):
     assert len({row["sig"] for row in rows}) == limit
     assert "smallest fix" in rows[0]["directive"]
     assert "minimal reproduction" in rows[2]["directive"]
-    assert "park the task" in rows[-1]["directive"]
+    assert "blocked at failure cap" in rows[-1]["directive"].lower()
     rejected = cli(tmp_path, "verify", "task-value")
     assert rejected.returncode == 1 and "blocked" in rejected.stderr
     assert len(_failures(package)) == limit

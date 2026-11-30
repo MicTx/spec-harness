@@ -33,6 +33,7 @@ from package import (
     resolve_slug,
     runs,
     task_records,
+    tree_fingerprint,
     worktree_packages,
     worktree_receipt,
 )
@@ -66,6 +67,10 @@ def _gate_action(item: dict) -> str:
         "isolate-change": f"Inspect ownership of {subject}; leave user changes intact and isolate the delivery.",
         "fix-verify": f"Investigate and fix the failing verify for {subject} within its task boundary.",
         "unblock": f'Investigate {subject}; then use spec.py unblock {subject} --reason "<new evidence>".',
+        "run-task": f"Implement and verify {subject}.",
+        "plan": "Restore or update the plan to match the package charter.",
+        "inspect": "Inspect what mutated the tree during verification and clean/scope it.",
+        "inspect-delivery": "Inspect the delivery failure details and resolve within the charter.",
     }.get(item.get("action"), "Inspect the recorded delivery evidence and repair within the charter.")
 
 
@@ -112,6 +117,7 @@ def decide(root: Path, slug: str | None = None) -> dict:
     head = gitx.head(root)
     ledger = latest_gate(package) if frozen else {}
     active_gate = latest_gate(package, execution=True) if ledger.get("probe") else ledger
+    fp = tree_fingerprint(root) if frozen and (ledger or active_gate) else ""
     ready = ready_tasks(records) if frozen else []
     if frozen:
         try:
@@ -130,14 +136,23 @@ def decide(root: Path, slug: str | None = None) -> dict:
     quick = finish == "worktree"
     if (
         active_gate.get("head") == head
+        and active_gate.get("tree_fp") in (None, fp)
         and finish == requested
         and any(item.get("code") == "handoff-blocked" for item in active_gate.get("findings", []))
     ):
         problem = next(item for item in active_gate["findings"] if item["code"] == "handoff-blocked")
         status = "waiting" if park_decisions(package).get(HANDOFF_ID, {}).get("choice") == "wait" else "open"
         parked.append(dict(id=HANDOFF_ID, text=problem["detail"], status=status))
-    if ledger.get("head") and ledger["head"] != head:
+    if ledger.get("head") and (ledger["head"] != head or (ledger.get("tree_fp") and ledger["tree_fp"] != fp)):
         ledger = {}
+    if (
+        ledger.get("probe")
+        and ledger.get("passed")
+        and active_gate.get("head") == head
+        and active_gate.get("passed") is False
+        and active_gate.get("tree_fp") in (None, fp)
+    ):
+        ledger = active_gate
     unfinished = {task.id for task in records if not task.checked}
     actions = [
         item
@@ -196,6 +211,11 @@ def decide(root: Path, slug: str | None = None) -> dict:
                 if latest_failure.get("final") is True:
                     final_failed = {"id": record.id, "verify": record.command}
                     break
+    task_card = (
+        {"id": task.id, "title": task.title, "boundary": task.globs, "verify": task.command, "expect": task.expect}
+        if task
+        else None
+    )
     result = {
         "slug": selected,
         "kind": package_kind(spec),
@@ -203,15 +223,7 @@ def decide(root: Path, slug: str | None = None) -> dict:
         "state": state,
         "stage": STAGE_FOR_STATE.get(state, "run"),
         "goal": goal,
-        "task": {
-            "id": task.id,
-            "title": task.title,
-            "boundary": task.globs,
-            "verify": task.command,
-            "expect": task.expect,
-        }
-        if task
-        else None,
+        "task": task_card,
         "ready": [record.id for record in ready],
         "parked": parked,
         "decisions": decisions[:4] if not ready else [],
@@ -281,7 +293,9 @@ def _next_for_state(brief: dict) -> str:
             first = _single_line(next(iter(brief["gate"]["errors"]), "delivery gate failed"), 100)
             return f"Recorded diagnostic ({first}); inspect with spec.py check --check-only."
         text = _gate_action(item)
-        if item.get("action") not in {"bound-worktree", "plan"}:
+        if item.get("action") == "unblock":
+            text += f" Then run spec.py verify {item.get('subject', '')}."
+        elif item.get("action") not in {"bound-worktree", "plan"}:
             text += " Then run spec.py check."
         return text
     if state == "stalled":
@@ -294,11 +308,7 @@ def _next_for_state(brief: dict) -> str:
 
 
 def next_card(
-    root: Path,
-    slug: str | None = None,
-    decision: dict | None = None,
-    *,
-    projection: dict | None = None,
+    root: Path, slug: str | None = None, decision: dict | None = None, *, projection: dict | None = None
 ) -> dict:
     """Project once; a caller may reuse a decision or a finished card."""
     source = projection if projection is not None else decision
@@ -342,7 +352,7 @@ def _brief_action(data: dict, limit: int) -> str:
         ):
             suffix = lookup
         if len(prefix + suffix) > limit:
-            return f"Next: {_truncate_line(identifier, max(1, limit - 34))}; [truncated] spec.py next"
+            return f"Next: {_truncate_line(identifier, max(1, limit - 41))}; [truncated] spec.py next --json"
         room = limit - len(prefix + suffix) - 2
         title = _single_line(task.get("title"), max(room, 1)) if room >= 8 else ""
         return prefix + (": " + title if title else "") + suffix
@@ -356,7 +366,7 @@ def _brief_action(data: dict, limit: int) -> str:
         action = "Next: " + str(data.get("next") or "").split(" Last failure rung:", 1)[0]
     if len(action) <= limit and action.isprintable():
         return action
-    return "Next: [action truncated; run spec.py next for full card]"
+    return "Next: [action truncated; run spec.py next --json for full card]"
 
 
 def render_brief(data: dict, budget: int) -> str:
@@ -371,6 +381,8 @@ def render_brief(data: dict, budget: int) -> str:
     header = f"Spec {_single_line(data.get('slug'), 80)}: {data.get('state') or ''}"
     lines = [_truncate_line(header, budget - len(action) - 1), action]
     optional = []
+    if data.get("worktree"):
+        optional.append("Worktree: " + str(data["worktree"]))
     if failures:
         optional.append("Failure: " + _single_line(failures[0], 180))
     if pending:
@@ -382,8 +394,6 @@ def render_brief(data: dict, budget: int) -> str:
     optional.extend(
         f"Parked: {item['id']} {_single_line(item['text'], 160)}" for item in (data.get("parked") or [])[:3]
     )
-    if data.get("worktree"):
-        optional.append("Worktree: " + str(data["worktree"]))
     if data.get("goal"):
         optional.append(_single_line(data["goal"], max(80, budget // 4)))
     for text in optional:
@@ -394,16 +404,10 @@ def render_brief(data: dict, budget: int) -> str:
     return "\n".join(lines)
 
 
-def brief(
-    root: Path,
-    slug: str | None = None,
-    decision: dict | None = None,
-    *,
-    projection: dict | None = None,
-    budget: int | None = None,
-) -> str:
-    limit = BRIEF_BUDGET if budget is None else budget
-    return render_brief(next_card(root, slug, decision, projection=projection), limit)
+def brief(root: Path, slug=None, decision=None, *, projection=None, budget: int | None = None) -> str:
+    return render_brief(
+        next_card(root, slug, decision, projection=projection), BRIEF_BUDGET if budget is None else budget
+    )
 
 
 def archived_card(root: Path) -> dict | None:
@@ -422,15 +426,10 @@ def archived_card(root: Path) -> dict | None:
         _, receipt = delivery_receipt(root, slug)
         recorded = any(row.get("kind") == "delivery" for row in runs(_directory))
         if not receipt or local_evidence.is_local(root) and not recorded or receipt != gate.archive_digest(_directory):
-            return dict(
-                slug=slug,
-                state="check-failed",
-                stage="check",
-                archived=False,
-                next="Delivery receipt is missing or unconfirmed; run spec.py check to resume.",
-            )
+            msg = "Delivery receipt is missing or unconfirmed; run spec.py check to resume."
+            return dict(slug=slug, state="check-failed", stage="check", archived=False, next=msg)
     finish, requested = effective_finish(_directory, spec)
-    pending = finish == "push" or finish == "merge" and not handoff_completed(_directory, "merge")
+    pending = finish in {"merge", "push"} and not handoff_completed(_directory, finish)
     card = completion_card(slug, finish, pending)
     if pending:
         card["next"] = f"Delivery is archived; run spec.py push to retry the authorized {finish} handoff."
@@ -457,13 +456,9 @@ def worktree_card(root: Path) -> dict | None:
     if len(candidates) != 1:
         return None
     item = candidates[0]
-    next_text = f"Active package is in worktree {item['worktree']}; continue there with spec.py next."
+    msg = f"Active package is in worktree {item['worktree']}; continue there with spec.py next."
     return dict(
-        slug=item["slug"],
-        state="elsewhere",
-        stage=STAGE_FOR_STATE["elsewhere"],
-        worktree=item["worktree"],
-        next=next_text,
+        slug=item["slug"], state="elsewhere", stage=STAGE_FOR_STATE["elsewhere"], worktree=item["worktree"], next=msg
     )
 
 

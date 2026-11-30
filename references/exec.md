@@ -8,7 +8,7 @@ Quick requires a named clean Git checkout, an unstaged index and no competing dr
 
 ## Standard path
 
-After `plan-go`, `/spec:run` follows the ready DAG inside each boundary, runs the declared verify, checkpoints, then enters `/spec:check`. `verify --all` stops at the first failure and never re-runs checked cards. Repair packages use the same loop. Use `plan-amend` for authorized additions or revisions; `spec.py list` and `spec.py diff` are read-only. `spec.py status` is the read-only state report — next action plus inventory — and it also answers when no package binds the branch. Project verify timeout: 1800s (`SPEC_PROJECT_VERIFY_TIMEOUT` overrides it). CLI output is concise; add `--json` for the full result.
+After `plan-go`, `/spec run` follows the ready DAG inside each boundary, runs the declared verify, checkpoints, then enters `/spec check`. `verify --all` stops at the first failure and never re-runs checked cards. Repair packages use the same loop. Use `plan-amend` for authorized additions or revisions; `spec.py list` and `spec.py diff` are read-only. `spec.py status` is the read-only state report — next action plus inventory — and it also answers when no package binds the branch. Project verify timeout: 1800s (`SPEC_PROJECT_VERIFY_TIMEOUT` overrides it). CLI output is concise; add `--json` for the full result.
 
 ## Delivery Recovery
 
@@ -29,4 +29,4 @@ Use `spec.py decide --resolve P1 --choice resolve --by 'user <reference>' '<deci
 
 ## Failure Ladder
 
-Each rung is an invitation to diverge: start with the smallest fix, use a minimal reproduction for the repeat, then compare last green and try another approach. The signature includes the exit status (a timeout is distinct from a command returning 124), and discounts common runner metadata such as pytest timings and temporary run roots. A fourth matching failure, or an eighth failed verify since the last unblock, blocks the card with `[!]`; continue independent work. Recover with `spec.py unblock <task-id> --reason '<new evidence>'`.
+Each rung is an invitation to diverge: start with the smallest fix, use a minimal reproduction for the repeat, then compare last green and try another approach. The signature includes the exit status (a timeout is distinct from a command returning 124), and discounts common runner metadata such as pytest timings and temporary run roots. A fourth matching failure, or an eighth failed verify since the last unblock, blocks the card with `[!]`; continue independent work. Recover with `spec.py unblock <task-id> --reason '<new evidence>'`, then run `spec.py verify <task-id>` to re-verify that task.

@@ -30,4 +30,14 @@ Task ids are permanent slugs — never renumbered; every `task-` reference in `s
 
 `tasks.md` contains task cards. `boundary` is a comma-separated POSIX path-glob list: `*`, `?`, and `[]` match within one path component, `**` spans directories, and a wildcard-free path names a file or directory subtree. `new:` marks a file that may be created. `verify` is one repeatable backticked shell command. Optional `expect: red|green` opts into executing a planning baseline. Other optional fields are `depends-on` and `origin: planned|emergent|support`. In fork entries, `pick` records the selected option.
 
+```markdown
+- [ ] Concise task title
+  - id: task-slug
+  - depends-on: prior-task
+  - boundary: scripts/foo.py, tests/test_foo.py, new:tests/test_bar.py
+  - verify: `pytest tests/test_foo.py`
+  - expect: red
+  - origin: planned
+```
+
 `plan-go` freezes the package baseline once. Task progress comes from checkpoint, block, amend and unblock rows in `runs.jsonl`; `tasks.md` marks are a human view and `state.json` is advisory. A final gate row records one `checks` entry per distinct command and the delivery `product_tree` Git ID. A decision created from a fork uses the next `D<n>`/`P<n>` id and cites `F<n>` in its `by:` field.

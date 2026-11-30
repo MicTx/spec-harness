@@ -234,3 +234,40 @@ def test_archive_sync_preserves_conflicting_archive_and_symlink_target(tmp_path)
     with pytest.raises(ValueError, match="symlink"):
         local_evidence.sync_archive(tmp_path, source, alias.name)
     assert (source / "spec.md").read_text() == "new\n"
+
+
+def test_runtime_ignores_cover_worktrees_cache_and_state_without_editing_gitignore(tmp_path):
+    repo(tmp_path)
+    gitignore = tmp_path / ".gitignore"
+    gitignore.write_text("*.pyc\n", encoding="utf-8")
+    before_gitignore = gitignore.read_bytes()
+
+    added = local_evidence.ensure_runtime_ignores(tmp_path)
+    assert set(local_evidence.RUNTIME_IGNORE_RULES).issubset(set(added))
+    assert local_evidence.ensure_runtime_ignores(tmp_path) == []
+    assert gitignore.read_bytes() == before_gitignore
+
+    for ignored in (
+        ".spec/worktrees/demo/app.py",
+        ".spec/cache/archive-index.json",
+        f".spec/specs/{SLUG}/state.json",
+    ):
+        assert subprocess.run(["git", "check-ignore", "-q", ignored], cwd=tmp_path).returncode == 0
+    for tracked in (f".spec/specs/{SLUG}/spec.md", ".spec/architecture/contracts.json"):
+        assert subprocess.run(["git", "check-ignore", "-q", tracked], cwd=tmp_path).returncode == 1
+
+
+def test_prune_quick_exclude_removes_only_active_rule(tmp_path):
+    repo(tmp_path)
+    slug = "2026-11-30_quick-prune"
+    local_evidence.ignore_package(tmp_path, slug)
+    exclude = tmp_path / ".git" / "info" / "exclude"
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert f"/.spec/specs/{slug}/" in lines
+    assert f"/.spec/specs/archive/{slug}/" in lines
+
+    assert local_evidence.prune_quick_exclude(tmp_path, slug) is True
+    assert local_evidence.prune_quick_exclude(tmp_path, slug) is False
+    after = exclude.read_text(encoding="utf-8").splitlines()
+    assert f"/.spec/specs/{slug}/" not in after
+    assert f"/.spec/specs/archive/{slug}/" in after

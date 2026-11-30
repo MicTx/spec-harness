@@ -1,29 +1,9 @@
-"""Pi native command surface (F4) — install contracts.
+"""Pi native command surface (F4) — single `/spec` install contracts.
 
-The Pi assembly face writes, alongside the skill copy, native prompt
-templates into <pi-root>/agent/prompts: ``spec.md`` (/spec) and
-``spec:<stage>.md`` (/spec:<stage>, colon layout — validated end to end on
-Pi 1.2.0; empirics recorded in the 2026-10-14_normalize-public-example-25
-package evidence). This suite pins, under a sandbox HOME:
-
-* the base and every stage template for both profile aliases, parsed from
-  install.sh's stage lists — never hardcoded, so USER_STAGES changes cannot
-  make these assertions lie;
-* the thin-forwarder shape: quoted frontmatter description (unquoted
-  ``Spec: ...`` scalars break Pi's YAML frontmatter parser and silently
-  drop the template), argument-hint, literal ``$@``, contract-index
-  pointer, no workflow restatement;
-* description single-source: every stage description equals the
-  ``stage_description`` case parsed out of install.sh;
-* sidecar markers on every template (stage stamps included);
-* idempotent reinstall (zero net change);
-* retired-template sweep of installer-owned files, user-authored files spared;
-* FORCE protection for user-owned same-name templates;
-* relocation via PI_DIR (both skills and prompts follow);
-* no fake ``spec-<stage>`` alias skills under the Pi skills dir — the exact
-  pseudo-command anti-pattern this installer once swept on Claude;
-* the exporter never ships Pi templates (install-generated artifacts stay
-  out of the export tree).
+Pi registers ``<pi-root>/agent/prompts/spec.md`` as native ``/spec`` alongside
+the ``spec`` skill copy, while installer-owned retired ``spec:<stage>.md``
+templates (and legacy ``spec-autorun`` skill dirs) are swept without touching
+user-authored files.
 """
 
 from __future__ import annotations
@@ -109,108 +89,45 @@ def template_names(home: Path) -> list[str]:
     return sorted(path.name for path in directory.glob("*.md")) if directory.is_dir() else []
 
 
-def expected_names(stages: tuple[str, ...]) -> list[str]:
-    return sorted(["spec.md"] + [f"spec:{stage}.md" for stage in stages])
-
-
 def template_manifest(home: Path) -> dict[str, str]:
     return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(prompts_dir(home).glob("*.md"))}
 
 
-# ---------------------------------------------------------------------------
-# Sets and markers
-# ---------------------------------------------------------------------------
-
-
 @requires_bash
-def test_full_profile_writes_colon_template_set(tmp_path):
+@pytest.mark.parametrize("profile", ["full", "core"])
+def test_profiles_write_only_base_spec_template(tmp_path, profile):
     home = tmp_path / "home"
     home.mkdir()
-    result = run_installer(home, {"INSTALL_PROFILE": "full"})
+    result = run_installer(home, {"INSTALL_PROFILE": profile})
     assert result.returncode == 0, result.stderr
 
-    stages = parse_stage_list("USER_STAGES")
-    assert template_names(home) == expected_names(stages)
-    # The skill copy rides along, unchanged from the skill-only era.
+    assert parse_stage_list("USER_STAGES") == ()
+    assert parse_stage_list("CORE_STAGES") == ()
+    assert template_names(home) == ["spec.md"]
     assert (home / ".pi" / "agent" / "skills" / "spec" / "SKILL.md").is_file()
-    # Colon layout is the empirical decision: spec:<stage>.md -> /spec:<stage>.
-    assert all(":" in name for name in template_names(home) if name != "spec.md")
 
 
 @requires_bash
-def test_core_profile_writes_core_stage_set(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    result = run_installer(home, {"INSTALL_PROFILE": "core"})
-    assert result.returncode == 0, result.stderr
-
-    core = parse_stage_list("CORE_STAGES")
-    user = parse_stage_list("USER_STAGES")
-    assert core == user == ("plan", "run", "repair", "check", "push", "doctor")
-    assert template_names(home) == expected_names(core)
-
-
-@requires_bash
-def test_every_template_carries_a_stage_stamped_marker(tmp_path):
+def test_base_template_carries_marker_and_thin_forwarder_shape(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     assert run_installer(home, {"INSTALL_PROFILE": "full"}).returncode == 0
 
-    stages = parse_stage_list("USER_STAGES")
-    for name in expected_names(stages):
-        marker = prompts_dir(home) / f"{name}.spec-skill-install"
-        assert marker.is_file(), f"missing marker for {name}"
-        text = marker.read_text(encoding="utf-8")
-        assert "installed_by=spec/install.sh" in text
-        stage = "base" if name == "spec.md" else name[len("spec:") : -len(".md")]
-        assert f"stage={stage}" in text, text
+    marker = prompts_dir(home) / "spec.md.spec-skill-install"
+    assert marker.is_file()
+    marker_text = marker.read_text(encoding="utf-8")
+    assert "installed_by=spec/install.sh" in marker_text
+    assert "stage=base" in marker_text
 
-
-# ---------------------------------------------------------------------------
-# Shape contracts
-# ---------------------------------------------------------------------------
-
-
-@requires_bash
-def test_template_shape_is_thin_forwarder(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    assert run_installer(home, {"INSTALL_PROFILE": "full"}).returncode == 0
-
-    for name in template_names(home):
-        text = (prompts_dir(home) / name).read_text(encoding="utf-8")
-        # Quoted frontmatter: unquoted "Spec: ..." breaks Pi's YAML parser.
-        assert 'description: "' in text, name
-        assert 'argument-hint: "' in text, name
-        # Mechanical argument pass-through and a contract pointer.
-        assert "$@" in text, name
-        assert "Use the installed skill `spec`" in text, name
-        # Thin forwarder only: no workflow restatement sneaks into the
-        # always-loaded surface (F1 slimming rule).
-        assert "- [" not in text, name
-        assert "\n1. " not in text, name
-
-
-@requires_bash
-def test_descriptions_single_source_from_stage_description(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    assert run_installer(home, {"INSTALL_PROFILE": "full"}).returncode == 0
-
-    descriptions = parse_stage_descriptions()
-    for stage, expected in descriptions.items():
-        if stage in ("route", "base"):
-            continue  # non-user-stage cases; base is covered below
-        if stage not in parse_stage_list("USER_STAGES"):
-            continue
-        path = prompts_dir(home) / f"spec:{stage}.md"
-        assert path.is_file()
-        assert f'description: "{expected}"' in path.read_text(encoding="utf-8"), stage
-
-
-# ---------------------------------------------------------------------------
-# Idempotency and sweeps
-# ---------------------------------------------------------------------------
+    text = (prompts_dir(home) / "spec.md").read_text(encoding="utf-8")
+    expected = parse_stage_descriptions()["base"]
+    assert f'description: "{expected}"' in text
+    assert 'argument-hint: "' in text
+    assert "$@" in text
+    assert "Use the installed skill `spec`" in text
+    assert "references/exec.md" in text
+    assert "- [" not in text
+    assert "\n1. " not in text
 
 
 @requires_bash
@@ -234,24 +151,20 @@ def test_retired_template_sweep_spares_user_owned_templates(tmp_path):
     # A user-authored retired-stage template (no marker) must survive.
     user_file = prompts_dir(home) / "spec:organize.md"
     user_file.write_text('---\ndescription: "mine"\n---\nmy own command\n', encoding="utf-8")
-    retired = prompts_dir(home) / "spec:status.md"
-    retired.write_text('---\ndescription: "retired"\n---\nold\n', encoding="utf-8")
-    (retired.parent / "spec:status.md.spec-skill-install").write_text(
-        "installed_by=spec/install.sh\n", encoding="utf-8"
-    )
+    for stage in ("status", "plan", "autorun"):
+        retired = prompts_dir(home) / f"spec:{stage}.md"
+        retired.write_text('---\ndescription: "retired"\n---\nold\n', encoding="utf-8")
+        (retired.parent / f"spec:{stage}.md.spec-skill-install").write_text(
+            "installed_by=spec/install.sh\n", encoding="utf-8"
+        )
 
     result = run_installer(home, {"INSTALL_PROFILE": "core"})
     assert result.returncode == 0, result.stderr
 
-    core = parse_stage_list("CORE_STAGES")
-    assert not (prompts_dir(home) / "spec:status.md").exists()
-    assert template_names(home) == sorted(expected_names(core) + ["spec:organize.md"])
+    for stage in ("status", "plan", "autorun"):
+        assert not (prompts_dir(home) / f"spec:{stage}.md").exists(), stage
+    assert template_names(home) == ["spec.md", "spec:organize.md"]
     assert user_file.read_text(encoding="utf-8").startswith('---\ndescription: "mine"')
-
-
-# ---------------------------------------------------------------------------
-# Protection and relocation
-# ---------------------------------------------------------------------------
 
 
 @requires_bash
@@ -265,7 +178,6 @@ def test_user_owned_template_refuses_without_force(tmp_path):
     assert result.returncode != 0
     assert "refusing to replace user-owned target" in (result.stdout + result.stderr)
     assert victim.read_text(encoding="utf-8").startswith('---\ndescription: "user command"')
-    # Refusal happens in preflight: not even the skill copy is written.
     assert not (home / ".pi" / "agent" / "skills" / "spec").exists()
 
 
@@ -276,23 +188,13 @@ def test_pi_dir_relocates_skills_and_prompts(tmp_path):
     alt = home / "alt-pi"
     result = run_installer(home, {"INSTALL_PROFILE": "core", "PI_DIR": str(alt), "FORCE": "1"})
     assert result.returncode == 0, result.stderr
-    core = parse_stage_list("CORE_STAGES")
-    assert sorted(path.name for path in (alt / "agent" / "prompts").glob("*.md")) == expected_names(core)
+    assert sorted(path.name for path in (alt / "agent" / "prompts").glob("*.md")) == ["spec.md"]
     assert (alt / "agent" / "skills" / "spec" / "SKILL.md").is_file()
     assert not (home / ".pi").exists()
 
 
-# ---------------------------------------------------------------------------
-# Anti-patterns
-# ---------------------------------------------------------------------------
-
-
 @requires_bash
 def test_no_fake_alias_skills_in_pi_skills_dir(tmp_path):
-    """The pseudo-command anti-pattern: spec-<stage>/spec:<stage> alias
-    skill directories under the Pi skills dir must never appear. Pi loads
-    prompt templates as the native command face; alias skills would
-    re-create the duplicate-entry mess this package exists to remove."""
     home = tmp_path / "home"
     home.mkdir()
     assert run_installer(home, {"INSTALL_PROFILE": "full"}).returncode == 0
@@ -346,8 +248,6 @@ if ((await settle(event, ctx))?.continue) throw Error('resumed a terminal run');
 
 @requires_bash
 def test_export_tree_stays_free_of_pi_templates(tmp_path):
-    """Pi templates are install-generated artifacts (Claude command files
-    set the precedent): the exporter must never ship them."""
     output = tmp_path / "export"
     result = subprocess.run(
         [sys.executable, str(EXPORTER), "--output", str(output), "--force"],

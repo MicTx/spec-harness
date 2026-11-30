@@ -231,10 +231,21 @@ def test_commit_and_push_stay_denied_while_a_package_is_active(tmp_path):
         assert result.deny and "Spec owns Git" in result.reason
 
 
-def test_commit_is_denied_after_the_package_is_archived(tmp_path):
+def test_commit_and_push_allow_completed_commit_archive_and_deny_pending_handoff(tmp_path):
     repo(tmp_path)
     started_package(tmp_path)
     assert cli(tmp_path, "verify", "task-value").returncode == 0
     assert cli(tmp_path, "done").returncode == 0
+    assert not handle("pre_tool", {"cwd": str(tmp_path), "command": "git push origin main"}).deny
+
+    archive = next((tmp_path / ".spec" / "specs" / "archive").iterdir())
+    spec_file = archive / "spec.md"
+    spec_file.write_text(
+        spec_file.read_text(encoding="utf-8").replace("V4 finish: commit", "V4 finish: push"), encoding="utf-8"
+    )
     result = handle("pre_tool", {"cwd": str(tmp_path), "command": "git push origin main"})
     assert result.deny
+
+    with (archive / "runs.jsonl").open("a", encoding="utf-8") as handle_file:
+        handle_file.write(json.dumps({"kind": "handoff", "finish": "push"}) + "\n")
+    assert not handle("pre_tool", {"cwd": str(tmp_path), "command": "git push origin main"}).deny

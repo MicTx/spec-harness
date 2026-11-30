@@ -55,7 +55,7 @@ Run the checks that match the change. The full suite is:
 
 Use `python3 scripts/spec.py next --json` from the bound worktree when working on an active task package; it is not a check for a fresh clone.
 
-For documentation-only changes, run the Markdown link/reachability checks plus affected contracts. In particular, README changes must pass `tests/test_export_skill_package.py` (export-tree declaration) and `tests/test_stage_inventory.py` (command tables match `install.sh` `USER_STAGES`). Plugin packaging changes must match the [template contract](agent-plugin/README.md); maintainers run packaging tests in the development checkout. If a check cannot run, state the reason in the pull request.
+For documentation-only changes, run the Markdown link/reachability checks plus affected contracts. In particular, README changes must pass `tests/test_export_skill_package.py` (export-tree declaration) and `tests/test_stage_inventory.py` (command tables match the single `/spec` entry and intent surface). Plugin packaging changes must match the [template contract](agent-plugin/README.md); maintainers run packaging tests in the development checkout. If a check cannot run, state the reason in the pull request.
 
 ## Pull Requests
 

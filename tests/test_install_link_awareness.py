@@ -377,3 +377,32 @@ def test_codex_uses_shared_agents_skill_without_recreating_duplicate_link(tmp_pa
     assert str(home / ".local" / "share" / "spec-harness" / "spec-hook.sh") in start_cmd
     runtime_env = (home / ".local" / "share" / "spec-harness" / "hook-runtime.env").read_text(encoding="utf-8")
     assert f"SPEC_RUNTIME_ROOT={entity.resolve()}" in runtime_env
+
+
+@requires_bash
+def test_sweep_retired_spec_autorun_spares_user_owned_entries(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    owned_src = home / ".config" / "magpie" / "library" / "skills" / "spec-autorun"
+    owned_src.mkdir(parents=True)
+    (owned_src / ".spec-skill-install").write_text("installed_by=spec/install.sh\n", encoding="utf-8")
+
+    # Symlinked owned spec-autorun on claude; real owned copy on codex; user-owned on cursor.
+    claude_autorun = home / ".claude" / "skills" / "spec-autorun"
+    claude_autorun.parent.mkdir(parents=True)
+    claude_autorun.symlink_to(owned_src, target_is_directory=True)
+
+    codex_autorun = home / ".codex" / "skills" / "spec-autorun"
+    codex_autorun.mkdir(parents=True)
+    (codex_autorun / ".spec-skill-install").write_text("installed_by=spec/install.sh\n", encoding="utf-8")
+
+    cursor_autorun = home / ".cursor" / "skills" / "spec-autorun"
+    cursor_autorun.mkdir(parents=True)
+    (cursor_autorun / "SKILL.md").write_text("# user custom skill\n", encoding="utf-8")
+
+    result = run_installer(home, {"INSTALL_HOSTS": "claude,codex,cursor"})
+    assert result.returncode == 0, result.stderr
+    assert not claude_autorun.exists() and not claude_autorun.is_symlink()
+    assert not codex_autorun.exists()
+    assert (cursor_autorun / "SKILL.md").is_file()
+    assert list(backup_root(home).rglob("spec-autorun*"))

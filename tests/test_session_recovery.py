@@ -737,7 +737,7 @@ def test_next_card_tracks_the_failure_ladder_until_unblock(tmp_path):
     package = started_package(root, verify="test ! -e fail-marker")
     (root / "fail-marker").write_text("fail\n", encoding="utf-8")
 
-    ladder = ("smallest fix", "minimal reproduction", "change implementation path", "park the task with evidence")
+    ladder = ("smallest fix", "minimal reproduction", "change implementation path", "blocked at failure cap")
     for rung, phrase in enumerate(ladder, start=1):
         result = cli(root, "verify", "task-value")
         assert result.returncode == 1, (rung, result.stderr)
@@ -760,7 +760,20 @@ def test_next_card_tracks_the_failure_ladder_until_unblock(tmp_path):
     assert cli(root, "verify", "task-value").returncode == 0
     recovered = _next_json(root)
     assert recovered["state"] == "deliver"
-    assert "park the task with evidence" not in json.dumps(recovered)
+    assert "blocked at failure cap" not in json.dumps(recovered)
+
+
+def test_start_suppresses_immediate_duplicate_prompt_in_same_session(tmp_path):
+    root = tmp_path
+    repo(root)
+    started_package(root)
+
+    first = handle("start", _event(root, session_id="s-dedup"))
+    assert first.context
+    dup_prompt = handle("prompt", _event(root, session_id="s-dedup"))
+    assert dup_prompt.context == ""
+    other_session_prompt = handle("prompt", _event(root, session_id="s-other"))
+    assert other_session_prompt.context
 
 
 def test_success_and_legacy_records_do_not_leak_old_directives(tmp_path):

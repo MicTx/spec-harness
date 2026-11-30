@@ -1,4 +1,4 @@
-"""Environment, host session-hook and legacy Git-hook health checks."""
+"""Environment, host session-hook, legacy Git-hook and repository hygiene checks."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 
 import gitx
 import install_hooks
+import local_evidence
 
 HOOKS = Path(__file__).resolve().parent.parent / "hooks"
 if str(HOOKS) not in sys.path:
@@ -31,29 +32,23 @@ def check(root: Path, hosts: list[str], fix: bool = False, home: Path | None = N
             install_hooks.install_session_hooks(host, home=home)
             info = inspect_host(host, home=home)
         checks.append(info)
-    active_v2 = [
-        path.parent.name
-        for path in (root / ".spec" / "specs").glob("*/spec.md")
-        if "spec-format: 3" not in path.read_text(encoding="utf-8")
-    ]
+    specs = (root / ".spec/specs").glob("*/spec.md")
+    active_v2 = [p.parent.name for p in specs if "spec-format: 3" not in p.read_text(encoding="utf-8")]
     retired = gitx.legacy_git_hooks(root, retire=True) if fix else []
-    legacy = gitx.legacy_git_hooks(root)
-    return {
-        "passed": all(item["healthy"] for item in checks) and not active_v2 and not legacy,
-        "hosts": checks,
-        "non_v3_active": active_v2,
-        "legacy_git_hooks": legacy,
-        "retired_git_hooks": retired,
-    }
+    legacy, hygiene = gitx.legacy_git_hooks(root), local_evidence.audit_hygiene(root, fix=fix)
+    ok = all(item["healthy"] for item in checks) and not active_v2 and not legacy and hygiene["clean"]
+    out = {"passed": ok, "hosts": checks, "non_v3_active": active_v2, "legacy_git_hooks": legacy}
+    return {**out, "retired_git_hooks": retired, "hygiene": hygiene}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default=".")
-    parser.add_argument("--host", action="append", default=[])
-    parser.add_argument("--fix", action="store_true")
-    args = parser.parse_args(argv)
-    result = check(Path(args.root).resolve(), args.host or detect_hosts(), args.fix)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", default=".")
+    p.add_argument("--host", action="append", default=[])
+    p.add_argument("--fix", action="store_true")
+    args = p.parse_args(argv)
+    root = gitx.toplevel(Path(args.root)) or Path(args.root).resolve()
+    result = check(root, args.host or detect_hosts(), args.fix)
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
 

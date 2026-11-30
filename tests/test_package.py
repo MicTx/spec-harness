@@ -38,3 +38,24 @@ def test_v2_is_not_an_implicit_v3_package(tmp_path):
 
     with pytest.raises(ValueError):
         resolve_slug(tmp_path)
+
+
+def test_resolve_root_stops_at_nested_git_boundary_and_resolves_single_draft(tmp_path):
+    from package import parse_charter, resolve_root, resolve_slug
+
+    repo(tmp_path)
+    nested = tmp_path / "vendor" / "subrepo"
+    nested.mkdir(parents=True)
+    (nested / ".git").mkdir()
+    import pytest
+
+    with pytest.raises(ValueError):
+        resolve_root(nested)
+
+    package = make_package(tmp_path)
+    spec = package / "spec.md"
+    spec.write_text(spec.read_text(encoding="utf-8").split("## Binding")[0], encoding="utf-8")
+    with pytest.raises(ValueError):
+        resolve_slug(tmp_path)
+    assert resolve_slug(tmp_path, allow_unbound=True) == SLUG
+    assert parse_charter("## Charter\n- V4: merge | charter.md\n")["V4"] == "merge"

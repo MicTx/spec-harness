@@ -50,16 +50,16 @@ def test_every_installed_prompt_routes_to_quick_and_keeps_a_bounded_protocol(tmp
     home.mkdir()
     result = run_installer(home)
     assert result.returncode == 0, result.stdout + result.stderr
-    run = (home / ".claude" / "commands" / "spec" / "run.md").read_text()
+    assert not (home / ".claude" / "commands" / "spec").exists()
     skill = (home / ".claude" / "skills" / "spec" / "SKILL.md").read_text()
     instructions = (home / ".claude" / "skills" / "spec" / "references" / "exec.md").read_text()
-    pi = (home / ".pi" / "agent" / "prompts" / "spec:run.md").read_text()
-    assert "quick" in run and "references/exec.md" in run
+    pi = (home / ".pi" / "agent" / "prompts" / "spec.md").read_text()
+    assert not (home / ".pi" / "agent" / "prompts" / "spec:run.md").exists()
     assert "two-call" in skill and "quick" in instructions and "--verify" in instructions
     assert "installed skill" in pi and "references/exec.md" in pi
-    surface = sum(len(text.encode()) for text in (run, skill, instructions.split("## Standard path")[0]))
+    surface = sum(len(text.encode()) for text in (pi, skill, instructions.split("## Standard path")[0]))
     assert surface < 7000
-    assert not re.search(r"--attempt|--retry|--restart", run)
+    assert not re.search(r"--attempt|--retry|--restart", pi)
     base = home / "test"
     base.mkdir()
     repo(base)

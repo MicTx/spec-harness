@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from adapters import (
@@ -101,9 +102,7 @@ if __name__ == "__main__":
 
 
 def target_config(host: str, home: Path | None) -> Path:
-    if home is not None:
-        return home / str(HOSTS[host]["config"]).removeprefix("~/")
-    return config_path(host)
+    return config_path(host, home)
 
 
 def atomic_write(target: Path, content: str, mode: int | None = None) -> None:
@@ -379,35 +378,56 @@ def _extract_shim_paths(text: str) -> tuple[str | None, str | None]:
     return executable, dispatcher
 
 
+def _smoke_valid_output(proc: subprocess.CompletedProcess[str]) -> bool:
+    if proc.returncode != 0 or "Spec hook degraded:" in proc.stdout:
+        return False
+    text = proc.stdout.strip()
+    if not text:
+        return True
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _smoke_json_command(command: str) -> bool:
     try:
         kwargs = {"executable": "/bin/sh"} if os.name != "nt" else {}
-        proc = subprocess.run(
-            command,
-            shell=True,
-            input='{"cwd":"/"}\n',
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            **kwargs,
-        )
-        return proc.returncode == 0
+        with tempfile.TemporaryDirectory(prefix="spec-smoke-") as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            (root / ".spec").mkdir()
+            proc = subprocess.run(
+                command,
+                shell=True,
+                input=json.dumps({"cwd": str(root)}) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+                **kwargs,
+            )
+            return _smoke_valid_output(proc)
     except (OSError, subprocess.SubprocessError):
         return False
 
 
 def _smoke_shim(executable: str, dispatcher: str, host: str, event: str) -> bool:
     try:
-        proc = subprocess.run(
-            [executable, dispatcher, "--host", host, event],
-            input='{"cwd":"/"}\n',
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        return proc.returncode == 0
+        with tempfile.TemporaryDirectory(prefix="spec-smoke-") as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            (root / ".spec").mkdir()
+            proc = subprocess.run(
+                [executable, dispatcher, "--host", host, event],
+                input=json.dumps({"cwd": str(root)}) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            return _smoke_valid_output(proc)
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -511,7 +531,8 @@ def inspect_host(host: str, home: Path | None = None) -> dict:
 
     for host_event, entries in hooks.items():
         if host_event not in expected_events and any(
-            is_spec_hook_command(host, cmd) for cmd in _extract_json_commands(entries)
+            is_spec_hook_command(host, cmd) or any(name in cmd for name in SPEC_LAUNCHER_NAMES)
+            for cmd in _extract_json_commands(entries)
         ):
             result["stale"] = True
             issues.append(f"retired Spec hook on {host_event}")
