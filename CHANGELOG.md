@@ -4,6 +4,17 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.0.1] - 2026-11-30
+
+### Added
+
+- **Read-only status entry**: `/spec status` (`spec.py status`) reports the next action, the latest archive and the package counts. Unlike `next`, it also answers on a branch that binds no package, where `next` stops with a binding error; it never plans, edits or commits.
+
+### Fixed
+
+- **Installer relink**: a second `install.sh` run refused the host skill links it had created on a Magpie-managed machine (`refusing to use symlink path`). Path resolution is now physical and the one-hop entity link is adopted in place; dangling, chained and foreign links still refuse.
+- **Repair packages on protected branches**: `plan-go` moved a repair package into its linked worktree and then failed to find the archived `repair-of` origin there. The origin now resolves from the primary checkout.
+
 ## [3.0.0] - 2026-11-27
 
 ### Breaking
