@@ -49,7 +49,7 @@ const inputs = [];
 await extension({
   on(name, callback) { handlers.set(name, callback); },
   async exec(executable, args, options) {
-    if (executable !== 'sh' || args[0] !== dispatcher) throw Error('not the installed dispatcher command');
+    if (executable !== '/bin/sh' || args[0] !== dispatcher) throw Error('not the installed dispatcher command');
     inputs.push([executable, ...args, options.input].join(' '));
     const env = { ...process.env, PYTHONPATH: clock + delimiter + (process.env.PYTHONPATH ?? '') };
     const run = spawnSync(executable, args, { input: options.input, encoding: 'utf8', env });
@@ -310,7 +310,7 @@ def test_installed_pi_extension_resumes_only_settles_with_new_evidence(tmp_path,
             sys.executable,
             str(SCRIPTS / "spec.py"),
             str(tmp_path),
-            str(HOOKS / "spec-hook.sh"),
+            str(home / ".local" / "share" / "spec-harness" / "spec-hook.sh"),
             str(clock),
         ],
         capture_output=True,

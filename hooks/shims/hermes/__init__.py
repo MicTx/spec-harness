@@ -1,17 +1,28 @@
 """Hermes forwarding shim owned by spec-harness."""
 
 import json
+import os
 import subprocess
+
+_EXECUTABLE = "__SPEC_EXECUTABLE__"
+_DISPATCHER = "__SPEC_DISPATCHER__"
 
 
 def _forward(event, payload):
-    result = subprocess.run(
-        ["__SPEC_EXECUTABLE__", "__SPEC_DISPATCHER__", "--host", "hermes", event],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-    )
-    return json.loads(result.stdout) if result.stdout.strip() else {}
+    if not os.path.isfile(_DISPATCHER):
+        return {}
+    try:
+        result = subprocess.run(
+            [_EXECUTABLE, _DISPATCHER, "--host", "hermes", event],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return {}
+        return json.loads(result.stdout)
+    except (OSError, ValueError):
+        return {}
 
 
 def pre_llm_call(payload):

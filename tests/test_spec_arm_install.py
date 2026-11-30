@@ -202,8 +202,11 @@ def test_spec_arm_installs_skill_hooks_and_commands_inside_unit(spec_unit, load_
     assert probe["settings_has_hooks"] is True
     commands = probe["hook_commands"]
     assert commands and "spec-hook.sh" in " ".join(commands)
+    stable_launcher = str(home / ".local" / "share" / "spec-harness" / "spec-hook.sh")
     for command in commands:
-        assert command.startswith("sh " + str(home / ".claude" / "skills" / "spec")), command
+        assert stable_launcher in command, command
+    runtime_env = (home / ".local" / "share" / "spec-harness" / "hook-runtime.env").read_text(encoding="utf-8")
+    assert f"SPEC_RUNTIME_ROOT={home / '.claude' / 'skills' / 'spec'}" in runtime_env
     operator_home = str(Path(claude_host.real_settings_source()).parent)
     for command in commands:
         assert str(REPO_ROOT) not in command, command

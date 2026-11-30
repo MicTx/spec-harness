@@ -978,6 +978,42 @@ preflight_targets() {
   done
 }
 
+install_hooks_for() {
+  local host="$1"
+  local runtime_dir="$2"
+  local installed_root="$3"
+  "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host "$host" --installed-root "$installed_root" --python-bin "$PYTHON_BIN"
+}
+
+host_uses_shared_agents() {
+  case "$1" in
+    codex) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Hosts that natively load ~/.agents/skills (such as Codex) do not need a
+# duplicate symlink under their own skills root when ~/.agents/skills/spec
+# already resolves to an installer-owned runtime entity.
+shared_agents_runtime_for() {
+  local host="$1" host_dir default_dir shared resolved
+  host_uses_shared_agents "$host" || return 1
+  host_dir="$(skill_dir_for "$host")" || return 1
+  default_dir="$(default_skill_dir_for "$host")" || return 1
+  [ "$host_dir" = "$default_dir" ] || return 1
+  ! target_exists "$host_dir/$SKILL_NAME" || return 1
+  shared="$AGENTS_SKILLS_DIR/$SKILL_NAME"
+  target_exists "$shared" || return 1
+  if [ -L "$shared" ]; then
+    resolved="$(abs_path "$shared" 2>/dev/null)" || return 1
+  else
+    resolved="$(abs_path "$shared" 2>/dev/null)" || return 1
+  fi
+  [ -d "$resolved" ] || return 1
+  is_installer_owned "$resolved" || return 1
+  printf '%s\n' "$resolved"
+}
+
 install_claude() {
   local runtime_dir="$1"
   local target="$CLAUDE_SKILLS_DIR/$SKILL_NAME"
@@ -987,7 +1023,7 @@ install_claude() {
   log "Installing Claude Code skill to $target"
   copy_runtime "$runtime_dir" "$target"
   write_install_manifest "claude" "$target"
-  "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host claude --installed-root "$target"
+  install_hooks_for "claude" "$runtime_dir" "$target"
 
   local stage alias_dir alias_command command_target
   command_target="$CLAUDE_COMMANDS_DIR/$SKILL_NAME.md"
@@ -1114,12 +1150,12 @@ install_pi() {
     backup_existing "$target"
     ln -sfn "$INSTALL_ENTITY" "$target"
     write_install_manifest "pi" "$INSTALL_ENTITY"
-    "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host pi --installed-root "$INSTALL_ENTITY"
+    install_hooks_for "pi" "$runtime_dir" "$INSTALL_ENTITY"
   else
     log "Installing Pi skill to $target"
     copy_runtime "$runtime_dir" "$target"
     write_install_manifest "pi" "$target"
-    "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host pi --installed-root "$target"
+    install_hooks_for "pi" "$runtime_dir" "$target"
   fi
   log "Installing Pi prompt templates to $PI_PROMPTS_DIR (/spec, $(format_stage_aliases '/spec:' ', '))"
   pi_sweep_stale_templates
@@ -1147,13 +1183,13 @@ install_skill_only_host() {
     backup_existing "$target"
     ln -sfn "$INSTALL_ENTITY" "$target"
     write_install_manifest "$host" "$INSTALL_ENTITY"
-    "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host "$host" --installed-root "$INSTALL_ENTITY"
+    install_hooks_for "$host" "$runtime_dir" "$INSTALL_ENTITY"
     return 0
   fi
   log "Installing $(host_label_for "$host") skill to $target"
   copy_runtime "$runtime_dir" "$target"
   write_install_manifest "$host" "$target"
-  "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host "$host" --installed-root "$target"
+  install_hooks_for "$host" "$runtime_dir" "$target"
 }
 
 install_update_launcher() {
@@ -1335,6 +1371,11 @@ dry_run_report() {
           printf 'already current via symlink: %s (%s)\n' "$(host_label_for "$host")" "$target"
           continue
         fi
+        local shared_root
+        if shared_root="$(shared_agents_runtime_for "$host")"; then
+          printf 'already current via shared agents skill: %s (%s)\n' "$(host_label_for "$host")" "$shared_root"
+          continue
+        fi
         ;;
     esac
     # An existing link that is NOT the entity keeps the fail-closed contract:
@@ -1434,11 +1475,19 @@ main() {
   if host_enabled pi; then
     install_pi "$runtime_dir"
   fi
-  local host
+  local host link_path resolved_root shared_root
   for host in "${SKILL_ONLY_HOSTS[@]}"; do
     host_enabled "$host" || continue
     if skill_link_current "$host"; then
-      log "$(host_label_for "$host") skill already current via symlink: $(skill_dir_for "$host")/$SKILL_NAME -> $(readlink "$(skill_dir_for "$host")/$SKILL_NAME")"
+      link_path="$(skill_dir_for "$host")/$SKILL_NAME"
+      log "$(host_label_for "$host") skill already current via symlink: $link_path -> $(readlink "$link_path")"
+      resolved_root="$(abs_path "$link_path")"
+      install_hooks_for "$host" "$runtime_dir" "$resolved_root"
+      continue
+    fi
+    if shared_root="$(shared_agents_runtime_for "$host")"; then
+      log "$(host_label_for "$host") skill already current via shared agents skill: $shared_root"
+      install_hooks_for "$host" "$runtime_dir" "$shared_root"
       continue
     fi
     install_skill_only_host "$host" "$runtime_dir"

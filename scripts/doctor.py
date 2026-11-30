@@ -4,23 +4,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import sys
 from pathlib import Path
 
 import gitx
 import install_hooks
 
+HOOKS = Path(__file__).resolve().parent.parent / "hooks"
+if str(HOOKS) not in sys.path:
+    sys.path.insert(0, str(HOOKS))
+from adapters import HOSTS, capabilities  # noqa: E402
+from hook_health import detect_hosts as _detect_hosts  # noqa: E402
+from hook_health import inspect_host  # noqa: E402
 
-def check(root: Path, hosts: list[str], fix: bool = False) -> dict:
+
+def detect_hosts(home: Path | None = None) -> list[str]:
+    return _detect_hosts(home=home, which=shutil.which)
+
+
+def check(root: Path, hosts: list[str], fix: bool = False, home: Path | None = None) -> dict:
     checks = []
     for host in hosts:
-        target = install_hooks.config_path(host)
-        wired = target.is_file() and any(
-            name in target.read_text(encoding="utf-8") for name in ("spec_hook.py", "spec-hook.sh")
-        )
-        if fix and not wired:
-            install_hooks.install_session_hooks(host)
-            wired = True
-        checks.append({"host": host, "wired": wired, "config": str(target)})
+        info = inspect_host(host, home=home)
+        if fix and not info["healthy"] and host in HOSTS and capabilities(host):
+            install_hooks.install_session_hooks(host, home=home)
+            info = inspect_host(host, home=home)
+        checks.append(info)
     active_v2 = [
         path.parent.name
         for path in (root / ".spec" / "specs").glob("*/spec.md")
@@ -29,7 +39,7 @@ def check(root: Path, hosts: list[str], fix: bool = False) -> dict:
     retired = gitx.legacy_git_hooks(root, retire=True) if fix else []
     legacy = gitx.legacy_git_hooks(root)
     return {
-        "passed": all(item["wired"] for item in checks) and not active_v2 and not legacy,
+        "passed": all(item["healthy"] for item in checks) and not active_v2 and not legacy,
         "hosts": checks,
         "non_v3_active": active_v2,
         "legacy_git_hooks": legacy,
@@ -43,8 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", action="append", default=[])
     parser.add_argument("--fix", action="store_true")
     args = parser.parse_args(argv)
-    default_hosts = [host for host in install_hooks.HOSTS if install_hooks.capabilities(host)]
-    result = check(Path(args.root).resolve(), args.host or default_hosts, args.fix)
+    result = check(Path(args.root).resolve(), args.host or detect_hosts(), args.fix)
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
 

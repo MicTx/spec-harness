@@ -325,3 +325,55 @@ def test_shared_agents_link_through_claude_preserves_magpie_chain(tmp_path):
     assert result.returncode == 0, result.stderr
     assert shared.is_symlink() and claude_target(home).is_symlink()
     assert shared.resolve() == entity.resolve()
+
+
+@requires_bash
+def test_symlink_current_host_still_refreshes_stale_hooks(tmp_path):
+    import json
+
+    home, _entity = magpie_layout(tmp_path, ["claude", "cursor"])
+    cursor_hooks = home / ".cursor" / "hooks.json"
+    cursor_hooks.parent.mkdir(parents=True, exist_ok=True)
+    stale_cmd = "sh /dead/old/spec/hooks/spec-hook.sh --host cursor start"
+    cursor_hooks.write_text(
+        json.dumps({"hooks": {"sessionStart": [{"type": "command", "command": stale_cmd}]}}),
+        encoding="utf-8",
+    )
+
+    result = run_installer(home, {"INSTALL_HOSTS": "claude,cursor"})
+
+    assert result.returncode == 0, result.stderr
+    assert "Cursor skill already current via symlink:" in result.stdout
+    refreshed = json.loads(cursor_hooks.read_text(encoding="utf-8"))
+    start_cmd = refreshed["hooks"]["sessionStart"][0]["command"]
+    assert stale_cmd not in start_cmd
+    assert str(home / ".local" / "share" / "spec-harness" / "spec-hook.sh") in start_cmd
+
+
+@requires_bash
+def test_codex_uses_shared_agents_skill_without_recreating_duplicate_link(tmp_path):
+    import json
+
+    home, entity = magpie_layout(tmp_path, ["claude", "agents"])
+    # Codex has hooks pointing at a deleted ~/.codex/skills/spec, while ~/.agents/skills/spec is live.
+    codex_hooks = home / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir(parents=True, exist_ok=True)
+    dead_cmd = f"sh {home}/.codex/skills/spec/hooks/spec-hook.sh --host codex start"
+    dead_hooks = {"SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": dead_cmd}]}]}
+    codex_hooks.write_text(json.dumps({"hooks": dead_hooks}), encoding="utf-8")
+
+    preview = run_installer(home, {"INSTALL_HOSTS": "claude,agents,codex", "DRY_RUN": "1"})
+    assert preview.returncode == 0, preview.stderr
+    assert "already current via shared agents skill: Codex" in preview.stdout
+
+    result = run_installer(home, {"INSTALL_HOSTS": "claude,agents,codex"})
+    assert result.returncode == 0, result.stderr
+    assert "Codex skill already current via shared agents skill:" in result.stdout
+    # Must NOT recreate duplicate ~/.codex/skills/spec symlink.
+    assert not codex_target(home).exists() and not codex_target(home).is_symlink()
+    refreshed = json.loads(codex_hooks.read_text(encoding="utf-8"))
+    start_cmd = refreshed["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert dead_cmd not in start_cmd
+    assert str(home / ".local" / "share" / "spec-harness" / "spec-hook.sh") in start_cmd
+    runtime_env = (home / ".local" / "share" / "spec-harness" / "hook-runtime.env").read_text(encoding="utf-8")
+    assert f"SPEC_RUNTIME_ROOT={entity.resolve()}" in runtime_env

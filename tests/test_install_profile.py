@@ -287,7 +287,16 @@ def test_sandbox_doctor_is_kernel_aware(tmp_path):
     )
     assert doctor.returncode == 0, f"{doctor.stdout}\n{doctor.stderr}"
     payload = json.loads(doctor.stdout)
-    assert payload["hosts"] == [{"host": "claude", "wired": True, "config": payload["hosts"][0]["config"]}]
+    assert len(payload["hosts"]) == 1
+    host_info = payload["hosts"][0]
+    assert host_info["host"] == "claude"
+    assert host_info["wired"] is True
+    assert host_info["healthy"] is True
+    assert host_info["launcher_exists"] is True
+    assert host_info["runtime_ok"] is True
+    assert host_info["python_ok"] is True
+    assert host_info["smoke_ok"] is True
+    assert host_info["stale"] is False
 
 
 @requires_bash
@@ -320,8 +329,10 @@ def test_repeated_installer_run_keeps_one_owned_hook_per_event(tmp_path):
     settings = home / ".claude" / "settings.json"
     installed = json.loads(settings.read_text(encoding="utf-8"))
     assert all(len(entries) == 1 for entries in installed["hooks"].values())
-    installed_hook = home / ".claude" / "skills" / "spec" / "hooks" / "spec_hook.py"
-    assert str(installed_hook.with_name("spec-hook.sh")) in installed["hooks"]["Stop"][0]["hooks"][0]["command"]
+    stable_launcher = home / ".local" / "share" / "spec-harness" / "spec-hook.sh"
+    assert str(stable_launcher) in installed["hooks"]["Stop"][0]["hooks"][0]["command"]
+    runtime_env = (home / ".local" / "share" / "spec-harness" / "hook-runtime.env").read_text(encoding="utf-8")
+    assert f"SPEC_RUNTIME_ROOT={(home / '.claude' / 'skills' / 'spec').resolve()}" in runtime_env
 
     second = run_installer(home, {"PYTHONDONTWRITEBYTECODE": "1"})
     assert second.returncode == 0, second.stderr[-300:]

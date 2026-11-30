@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
+import sys
 from pathlib import Path
+
+STABLE_DIR_PARTS = (".local", "share", "spec-harness")
+POSIX_SH = "/bin/sh"
+SPEC_LAUNCHER_NAMES = ("spec-hook.sh", "spec-hook.py", "spec_hook.py")
+_HOST_FLAG_RE = re.compile(r"(?:^|\s)--host\s+([A-Za-z0-9_-]+)(?:\s|$)")
 
 EVENTS = ("start", "prompt", "pre_tool", "stop")
 
@@ -194,17 +201,55 @@ def capabilities(host: str) -> tuple[str, ...]:
     return tuple(HOSTS[host]["capabilities"])
 
 
-def hook_command(hook_path: Path) -> tuple[str, Path]:
-    return ("python3", hook_path) if os.name == "nt" else ("sh", hook_path.with_name("spec-hook.sh"))
+def stable_launcher_dir(home: Path | None = None) -> Path:
+    return _home(home).joinpath(*STABLE_DIR_PARTS)
 
 
-def render_config(host: str, hook_path: Path) -> dict:
-    executable, dispatcher = hook_command(hook_path)
-    command = f"{executable} {shlex.quote(str(dispatcher))} --host {host}"
+def stable_launcher_path(home: Path | None = None) -> Path:
+    name = "spec-hook.py" if os.name == "nt" else "spec-hook.sh"
+    return stable_launcher_dir(home) / name
+
+
+def hook_command(hook_path: Path, python_bin: str | None = None) -> tuple[str, Path]:
+    if os.name == "nt":
+        return (python_bin or sys.executable or "python", hook_path)
+    dispatcher = hook_path.with_name("spec-hook.sh") if hook_path.name == "spec_hook.py" else hook_path
+    return (POSIX_SH, dispatcher)
+
+
+def format_hook_command(host: str, event: str, hook_path: Path, *, python_bin: str | None = None) -> str:
+    executable, dispatcher = hook_command(hook_path, python_bin=python_bin)
+    if os.name == "nt":
+        return f"{shlex.quote(executable)} {shlex.quote(str(dispatcher))} --host {host} {event}"
+    guard = f'if [ -f "$0" ]; then exec {POSIX_SH} "$0" "$@"; fi'
+    return f"{POSIX_SH} -c {shlex.quote(guard)} {shlex.quote(str(dispatcher))} --host {host} {event}"
+
+
+def is_spec_hook_command(host: str, command: str) -> bool:
+    if not isinstance(command, str) or not any(name in command for name in SPEC_LAUNCHER_NAMES):
+        return False
+    match = _HOST_FLAG_RE.search(command)
+    return bool(match and match.group(1) == host)
+
+
+def extract_launcher_path(command: str) -> Path | None:
+    if not isinstance(command, str) or not command.strip():
+        return None
+    try:
+        tokens = shlex.split(command, posix=(os.name != "nt"))
+    except ValueError:
+        return None
+    for token in tokens:
+        if Path(token).name in SPEC_LAUNCHER_NAMES:
+            return Path(token)
+    return None
+
+
+def render_config(host: str, hook_path: Path, *, python_bin: str | None = None) -> dict:
     events = HOSTS[host]["events"]
     hooks = {}
     for event in capabilities(host):
-        command_line = f"{command} {event}"
+        command_line = format_hook_command(host, event, hook_path, python_bin=python_bin)
         name = events[event]
         if host in {"cursor", "gemini"}:
             hooks[name] = [{"type": "command", "command": command_line}]

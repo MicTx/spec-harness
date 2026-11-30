@@ -129,3 +129,98 @@ def test_host_event_after_compaction_recovers_from_the_ledger(tmp_path):
     payload = json.dumps({"cwd": str(tmp_path), "source": "compact"})
     result = _invoke(["sh", str(LAUNCHER)], tmp_path, payload, event="start")
     assert "spec.py check" in result.stdout
+
+
+def test_launcher_relative_invocation_resolves_sibling_runtime(tmp_path):
+    repo(tmp_path)
+    started_package(tmp_path)
+    payload = json.dumps({"cwd": str(tmp_path), "tool_input": {"command": "git commit -m wip"}})
+    result = subprocess.run(
+        ["/bin/sh", "spec-hook.sh", "--host", "claude", "pre_tool"],
+        input=payload,
+        cwd=ROOT / "hooks",
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["decision"] == "block"
+
+
+def test_stable_launcher_uses_recorded_python_when_path_lacks_python3(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    repo(project)
+    started_package(project)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import install_hooks
+
+    launcher = install_hooks.sync_stable_launcher(ROOT, home=home, python_bin=sys.executable)
+    # Minimal PATH with only cat and awk — no python3 or python at all.
+    minimal_bin = tmp_path / "minimal-bin"
+    minimal_bin.mkdir()
+    for tool in ("cat", "awk"):
+        for candidate in (f"/usr/bin/{tool}", f"/bin/{tool}"):
+            if Path(candidate).exists():
+                (minimal_bin / tool).symlink_to(candidate)
+                break
+    env = {"HOME": str(home), "PATH": str(minimal_bin)}
+    payload = json.dumps({"cwd": str(project), "tool_input": {"command": "git commit -m wip"}})
+    result = _invoke(["/bin/sh", str(launcher)], tmp_path, payload, env=env)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["decision"] == "block"
+
+
+def test_stable_launcher_falls_back_to_shared_agents_when_recorded_root_deleted(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    repo(project)
+    started_package(project)
+    home = tmp_path / "home"
+    shared = home / ".agents" / "skills" / "spec"
+    shared.parent.mkdir(parents=True)
+    shared.symlink_to(ROOT, target_is_directory=True)
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import install_hooks
+
+    dead_root = tmp_path / "deleted-codex-skill"
+    launcher = install_hooks.sync_stable_launcher(dead_root, home=home, python_bin=sys.executable)
+    env = {**os.environ, "HOME": str(home)}
+    payload = json.dumps({"cwd": str(project), "tool_input": {"command": "git commit -m wip"}})
+    result = _invoke(["/bin/sh", str(launcher)], tmp_path, payload, env=env)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["decision"] == "block"
+
+
+def test_missing_runtime_degrades_with_exit_zero_and_diagnostic_only_inside_spec(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import install_hooks
+
+    launcher = install_hooks.sync_stable_launcher(tmp_path / "gone", home=home, python_bin=sys.executable)
+    env = {**os.environ, "HOME": str(home)}
+
+    # Outside a Spec repo: silent exit 0.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    repo(plain)
+    out = _invoke(["/bin/sh", str(launcher)], plain, json.dumps({"cwd": str(plain)}), event="start", env=env)
+    assert out.returncode == 0 and out.stdout == ""
+
+    # Inside a Spec repo: exit 0 (never 127) + doctor hint on start/pre_tool, silent on stop.
+    spec_repo = tmp_path / "spec-repo"
+    spec_repo.mkdir()
+    repo(spec_repo)
+    (spec_repo / ".spec").mkdir()
+    start = _invoke(["/bin/sh", str(launcher)], spec_repo, json.dumps({"cwd": str(spec_repo)}), event="start", env=env)
+    assert start.returncode == 0
+    body = json.loads(start.stdout)
+    assert "/spec:doctor" in body["hookSpecificOutput"]["additionalContext"]
+
+    stop = _invoke(["/bin/sh", str(launcher)], spec_repo, json.dumps({"cwd": str(spec_repo)}), event="stop", env=env)
+    assert stop.returncode == 0 and stop.stdout == ""

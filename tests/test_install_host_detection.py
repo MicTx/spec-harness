@@ -312,7 +312,10 @@ def test_default_claude_magpie_symlink_upgrades_real_install(tmp_path):
     assert (installed / "install-manifest.json").is_file()
     settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
     commands = settings["x-spec-owned"]["commands"]
-    assert commands and all(str(installed) in command for command in commands)
+    stable_launcher = home / ".local" / "share" / "spec-harness" / "spec-hook.sh"
+    assert commands and all(str(stable_launcher) in command for command in commands)
+    runtime_env = (home / ".local" / "share" / "spec-harness" / "hook-runtime.env").read_text(encoding="utf-8")
+    assert f"SPEC_RUNTIME_ROOT={installed.resolve()}" in runtime_env
 
 
 @pytest.mark.parametrize("kind", ["foreign", "dangling", "chained"])
