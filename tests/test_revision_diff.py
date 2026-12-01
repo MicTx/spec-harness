@@ -35,8 +35,11 @@ def test_diff_summary_tracks_revisions(tmp_path):
     assert cli(tmp_path, "plan-go").returncode == 0
     tasks = package / "tasks.md"
     tasks.write_text(
-        tasks.read_text(encoding="utf-8")
-        + "- [ ] Second task\n  - id: task-second\n  - boundary: app.py\n  - verify: `true`\n  - expect: green\n",
+        tasks.read_text(encoding="utf-8") + "- [ ] Second task\n"
+        "  - id: task-second\n"
+        "  - boundary: app.py\n"
+        "  - verify: `test -f app.py`\n"
+        "  - expect: green\n",
         encoding="utf-8",
     )
     spec = package / "spec.md"
@@ -78,7 +81,7 @@ def test_diff_removed_lines_reported(tmp_path):
     spec.write_text("\n".join(lines) + "\n", encoding="utf-8")
     tasks = package / "tasks.md"
     tasks.write_text(
-        "- [ ] Shrink\n  - id: task-value\n  - boundary: app.py\n  - verify: `true`\n",
+        "- [ ] Shrink\n  - id: task-value\n  - boundary: app.py\n  - verify: `test -f app.py`\n",
         encoding="utf-8",
     )
 

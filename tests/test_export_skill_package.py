@@ -231,3 +231,15 @@ def test_readme_export_tree_matches_exporter_output():
             f"{label} export roots drifted from the exporter rule: "
             f"missing={sorted(expected_roots - declared)} extra={sorted(declared - expected_roots)}"
         )
+
+
+def test_installer_inline_blacklist_matches_payload_contract():
+    import ast
+
+    from payload_contract import SCRIPT_BLACKLIST
+
+    installer = (Path(__file__).resolve().parent.parent / "install.sh").read_text(encoding="utf-8")
+    match = re.search(r"for name in (\([^)]+\)):\n\s+\(output / \"scripts\" / name\)\.unlink", installer, re.DOTALL)
+    assert match, "inline script blacklist block not found in install.sh"
+    inline_blacklist = frozenset(ast.literal_eval(match.group(1)))
+    assert inline_blacklist == SCRIPT_BLACKLIST

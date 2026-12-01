@@ -411,6 +411,25 @@ def run_installer(root: Path, installations: list[dict[str, str]], dry_run: bool
             invoke(profile, hosts, preview=False, preflight=False)
 
 
+def _package_version() -> str:
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        return version("spec-harness")
+    except (PackageNotFoundError, ImportError):
+        pass
+    root = Path(__file__).resolve().parents[1]
+    version_file = root / "VERSION"
+    if version_file.is_file():
+        return version_file.read_text(encoding="utf-8").strip()
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        match = re.search(r'^version\s*=\s*["\']([^"\']+)["\']', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
+        if match:
+            return match.group(1)
+    return "unknown"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="store_true", help="show installed host versions")
@@ -433,12 +452,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         installations = installed_hosts()
+        if args.version:
+            if installations:
+                for item in installations:
+                    print(f"{item['host']}: {item['version']} (profile {item['profile']})", flush=True)
+            else:
+                print(f"spec-harness {_package_version()}", flush=True)
+            return 0
         if not installations:
             raise UpdateError("no installer-owned Spec Harness installation found; run install.sh first")
         for item in installations:
             print(f"{item['host']}: {item['version']} (profile {item['profile']})", flush=True)
-        if args.version:
-            return 0
         if args.source not in SOURCE_CHOICES:
             raise UpdateError("SPEC_UPDATE_SOURCE must be auto, github, or china")
         version, archive_name, source = select_release(args.release_version, args.source)

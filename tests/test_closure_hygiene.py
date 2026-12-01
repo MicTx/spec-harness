@@ -29,7 +29,7 @@ def _start_on_main(tmp_path: Path, *, finish: str = "merge", local_mode: bool = 
     _bare_remote(tmp_path, tmp_path)
     if local_mode:
         assert cli(tmp_path, "purge").returncode == 0
-    directory = make_package(tmp_path, verify="true", expect="green")
+    directory = make_package(tmp_path, verify="test -f app.py", expect="green")
     spec = directory / "spec.md"
     text = spec.read_text(encoding="utf-8").split("## Binding")[0].rstrip() + "\n"
     spec.write_text(text.replace("V4 finish: commit", f"V4 finish: {finish}"), encoding="utf-8")
@@ -42,7 +42,7 @@ def _start_on_main(tmp_path: Path, *, finish: str = "merge", local_mode: bool = 
 
 def test_standard_closure_drops_state_json_and_standard_freeze_sentinel(tmp_path):
     repo(tmp_path)
-    directory = make_package(tmp_path, verify="true", expect="green")
+    directory = make_package(tmp_path, verify="test -f app.py", expect="green")
     assert cli(tmp_path, "plan-go").returncode == 0
     freeze = tmp_path / ".git" / "spec-freezes" / SLUG
     assert freeze.is_file()

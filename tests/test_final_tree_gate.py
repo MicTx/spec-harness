@@ -27,7 +27,7 @@ def _audit(root, *args):
 
 def test_a_real_final_batch_executes_each_distinct_command_once(tmp_path):
     repo(tmp_path)
-    command = "printf x >> .spec/check-count"
+    command = "printf x >> .spec/check-count && test -f app.py"
     directory = make_package(tmp_path, verify=command)
     spec, tasks = directory / "spec.md", directory / "tasks.md"
     spec.write_text(spec.read_text().replace("## Decisions", "- C2 | Same acceptance | task-extra\n## Decisions"))
@@ -117,7 +117,7 @@ def test_a_legacy_archive_is_readable_but_cannot_be_rewritten_as_legacy(tmp_path
     tasks = directory / "tasks.md"
     tasks.write_text(tasks.read_text().replace("- [ ]", "- [x]"))
     (directory / "completion-summary.md").write_text("# Historical summary\n")
-    package.append_run(directory, {"task": "task-value", "cmd": "true", "exit": 0})
+    package.append_run(directory, {"task": "task-value", "cmd": "test -f app.py", "exit": 0})
     archive = directory.parent / "archive" / SLUG
     archive.parent.mkdir()
     directory.rename(archive)

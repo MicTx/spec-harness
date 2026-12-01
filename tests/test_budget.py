@@ -16,6 +16,6 @@ def test_runtime_scripts_fit_budget():
     from payload_contract import SCRIPT_BLACKLIST
 
     paths = [path for path in (ROOT / "scripts").glob("*.py") if path.name not in SCRIPT_BLACKLIST]
+    paths.extend((ROOT / "hooks").glob("*.py"))
     lines = sum(len(path.read_text(encoding="utf-8").splitlines()) for path in paths)
-    # Intermediate ceiling until the approved v4 deletion phase.
-    assert lines <= 6550
+    assert lines <= 6500

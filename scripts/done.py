@@ -11,32 +11,14 @@ import gate
 import gitx
 import local_evidence
 import push
-from package import (
-    append_run,
-    checkpoint_paths,
-    clear_freeze,
-    delivery_receipt,
-    effective_finish,
-    extract_branch,
-    git_add_paths,
-    latest_gate,
-    now,
-    owned_product_tree,
-    package_baseline,
-    package_dir,
-    park_decisions,
-    parse_ledger,
-    parse_tasks,
-    read_archived_package,
-    read_package,
-    refresh_product_tree,
-    render_task_marks,
-    runs,
-    staged_product_tree,
-    task_records,
-    tree_fingerprint,
-    worktree_receipt,
-)
+
+# isort: off
+from package import append_run, checkpoint_paths, clear_freeze, delivery_receipt, effective_finish, extract_branch
+from package import git_add_paths, latest_gate, now, owned_product_tree, package_baseline, package_dir, park_decisions
+from package import parse_ledger, parse_tasks, read_archived_package, read_package, refresh_product_tree
+from package import render_task_marks, runs, staged_product_tree, task_records, tree_fingerprint, worktree_receipt
+
+# isort: on
 from path_safety import validate_source_tree
 
 
@@ -149,7 +131,9 @@ def finish(root: Path, slug: str) -> dict:
         working = root if live_tree == before == product_tree else gitx.materialize_tree(root, env, product_tree, head)
         checks = evidence.final_batch(working, records)
         _, after = refresh_product_tree(root, env)
-        result = gate.compute(root, slug, fingerprint=after, snapshot=env if quick else None)
+        result = gate.compute(
+            root, slug, fingerprint=after, snapshot=env if quick else None, product_tree=None if quick else product_tree
+        )
         result.update(product_tree=product_tree, checks=checks)
         failures = gate.proof_findings(records, checks)
         candidate_changed = working != root and tree_fingerprint(working) != product_tree

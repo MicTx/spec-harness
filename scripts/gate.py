@@ -7,21 +7,12 @@ from pathlib import Path
 
 import gitx
 import local_evidence
+
+# isort: off
+from package import append_run, candidate_product_tree, changed_paths, criteria, dependency_errors, extract_branch
+from package import foreign_index_paths, frozen_commands as freeze_errors, latest_gate, now, package_baseline
+from package import package_kind, package_review_required, parse_tasks, path_matches, pending_parked, product_delta
 from package import (
-    append_run,
-    changed_paths,
-    criteria,
-    dependency_errors,
-    extract_branch,
-    foreign_index_paths,
-    latest_gate,
-    now,
-    package_baseline,
-    package_kind,
-    parse_tasks,
-    path_matches,
-    pending_parked,
-    product_delta,
     read_package,
     record_digest,
     refresh_product_tree,
@@ -30,7 +21,7 @@ from package import (
     tree_fingerprint,
     verify_groups,
 )
-from package import frozen_commands as freeze_errors
+# isort: on
 
 
 def _outside(paths, patterns) -> list[str]:
@@ -82,7 +73,14 @@ def _quick_findings(root: Path, baseline: dict, records: list, snapshot: dict) -
     ]
 
 
-def compute(root: Path, slug: str, *, fingerprint: str | None = None, snapshot: dict | None = None) -> dict:
+def compute(
+    root: Path,
+    slug: str,
+    *,
+    fingerprint: str | None = None,
+    snapshot: dict | None = None,
+    product_tree: str | None = None,
+) -> dict:
     directory, spec, tasks = read_package(root, slug)
     baseline = package_baseline(directory)
     quick = baseline.get("finish") == "worktree"
@@ -132,6 +130,12 @@ def compute(root: Path, slug: str, *, fingerprint: str | None = None, snapshot: 
             items.append(finding("quick-boundary", "nested or special-file changes require a standard plan"))
     else:
         items.extend(_git_findings(root, slug, baseline, records) if has_git else [])
+        if baseline.get("review_required", package_review_required(spec)):
+            tree = product_tree or (candidate_product_tree(root, records) if has_git else "")
+            rev = next((r for r in reversed(runs(directory)) if r.get("kind") == "review"), {})
+            if rev.get("verdict") != "pass" or (has_git and (not tree or rev.get("product_tree") != tree)):
+                msg = "fresh-context review pass is required for the current product tree"
+                items.append(finding("review-required", msg, action="run-review"))
     return add(result, *items)
 
 

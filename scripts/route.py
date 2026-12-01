@@ -2,41 +2,21 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import gate
 import gitx
 import local_evidence
-from memory import last_failures, progress_tuple, snapshot_pending
-from package import (
-    HANDOFF_CHOICES,
-    HANDOFF_ID,
-    PARK_CHOICES,
-    criteria_status,
-    delivery_receipt,
-    effective_finish,
-    extract_branch,
-    gate_actions,
-    handoff_completed,
-    latest_gate,
-    latest_runs,
-    package_baseline,
-    package_dir,
-    package_kind,
-    park_decisions,
-    pending_parked,
-    read_archived_package,
-    read_package,
-    ready_tasks,
-    repair_origin,
-    resolve_archived_slug,
-    resolve_slug,
-    runs,
-    task_records,
-    tree_fingerprint,
-    worktree_packages,
-    worktree_receipt,
-)
+from memory import last_failures, progress_tuple, snapshot_pending, snapshot_read
+
+# isort: off
+from package import HANDOFF_CHOICES, HANDOFF_ID, PARK_CHOICES, criteria_status, delivery_receipt, effective_finish
+from package import extract_branch, gate_actions, handoff_completed, latest_gate, latest_runs, package_baseline
+from package import package_dir, package_kind, park_decisions, pending_parked, read_archived_package, read_package
+from package import ready_tasks, repair_origin, resolve_archived_slug, resolve_slug, runs, task_records
+from package import tree_fingerprint, worktree_packages, worktree_receipt
+# isort: on
 
 STAGE_FOR_STATE = {
     "plan": "plan",
@@ -67,6 +47,7 @@ def _gate_action(item: dict) -> str:
         "isolate-change": f"Inspect ownership of {subject}; leave user changes intact and isolate the delivery.",
         "fix-verify": f"Investigate and fix the failing verify for {subject} within its task boundary.",
         "unblock": f'Investigate {subject}; then use spec.py unblock {subject} --reason "<new evidence>".',
+        "run-review": "Run an independent review with spec.py review --context, then record --pass or --fail.",
         "run-task": f"Implement and verify {subject}.",
         "plan": "Restore or update the plan to match the package charter.",
         "inspect": "Inspect what mutated the tree during verification and clean/scope it.",
@@ -107,6 +88,27 @@ def _recovery_projection(
     if blocked:
         recovery["blocked"] = [item["id"] for item in blocked]
     return recovery
+
+
+def _reset_recommended(package: Path, state: str, row_count: int) -> bool:
+    if state not in {"run", "deliver", "check-failed"}:
+        return False
+    try:
+        threshold = int(os.environ.get("SPEC_RESET_THRESHOLD", "6").strip())
+    except ValueError:
+        threshold = 6
+    starts = snapshot_read(package).get("turn_started")
+    if threshold <= 0 or not isinstance(starts, dict) or not starts:
+        return False
+    start = list(starts.values())[-1]
+    if type(start) is not int or not (0 <= start <= row_count):
+        return False
+    churn = sum(
+        1
+        for r in runs(package)[start:]
+        if r.get("kind", "run") == "run" and (bool(r.get("checkpoint")) or r.get("exit") not in (None, 0))
+    )
+    return churn >= threshold
 
 
 def decide(root: Path, slug: str | None = None) -> dict:
@@ -241,6 +243,7 @@ def decide(root: Path, slug: str | None = None) -> dict:
         # `progress_token` so a failed gate still counts as fresh evidence.
         "progress": list(progress[:3]),
         "progress_token": list(progress),
+        "reset_recommended": _reset_recommended(package, state, len(runs(package))),
     }
     result["recovery"] = _recovery_projection(
         package, task=result["task"], blocked=[] if ready else blocked, final_failed=final_failed
@@ -383,6 +386,8 @@ def render_brief(data: dict, budget: int) -> str:
     optional = []
     if data.get("worktree"):
         optional.append("Worktree: " + str(data["worktree"]))
+    if data.get("reset_recommended"):
+        optional.append("Reset: high session churn; start a fresh session and run spec.py next.")
     if failures:
         optional.append("Failure: " + _single_line(failures[0], 180))
     if pending:

@@ -16,7 +16,7 @@ def test_lint_rejects_a_verify_that_does_not_discriminate(tmp_path):
     repo(tmp_path)
     package = make_package(tmp_path, verify="false", expect="red")
     tasks = package / "tasks.md"
-    tasks.write_text(tasks.read_text().replace("`false`", "`true`"))
+    tasks.write_text(tasks.read_text().replace("`false`", "`test -f app.py`"))
     result = cli(tmp_path, "plan-lint")
     assert result.returncode == 1
     assert any(gap["rule"] == "PLAN-001" for gap in json.loads(result.stdout)["gaps"])
@@ -73,7 +73,7 @@ def test_lint_does_not_accept_only_nested_files_for_a_single_star_boundary(tmp_p
         encoding="utf-8",
     )
     (package / "tasks.md").write_text(
-        "- [ ] Narrow\n  - id: task-value\n  - boundary: src/*.py\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Narrow\n  - id: task-value\n  - boundary: src/*.py\n  - verify: `test -f app.py`\n  - expect: green\n",
         encoding="utf-8",
     )
 
@@ -97,7 +97,7 @@ def test_lint_rejects_a_boundary_wider_than_an_exact_scope(tmp_path):
         encoding="utf-8",
     )
     (package / "tasks.md").write_text(
-        "- [ ] Too wide\n  - id: task-value\n  - boundary: src/**\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Too wide\n  - id: task-value\n  - boundary: src/**\n  - verify: `test -f app.py`\n  - expect: green\n",
         encoding="utf-8",
     )
 
@@ -150,9 +150,32 @@ def test_plan_go_rejects_foreign_prestaged_dirt_and_keeps_worktree_probe_failure
     spec = tmp_path / ".spec" / "specs" / SLUG / "spec.md"
     spec.write_text(spec.read_text(encoding="utf-8").split("## Binding")[0], encoding="utf-8")
     tasks = tmp_path / ".spec" / "specs" / SLUG / "tasks.md"
-    tasks.write_text(tasks.read_text(encoding="utf-8").replace("`true`", "`false`"), encoding="utf-8")
+    tasks.write_text(tasks.read_text(encoding="utf-8").replace("`test -f app.py`", "`false`"), encoding="utf-8")
     failed_go = cli(tmp_path, "--slug", SLUG, "plan-go")
     assert failed_go.returncode == 1
     wt = tmp_path / ".spec" / "worktrees" / SLUG
     assert wt.is_dir()
     assert json.loads(cli(wt, "next").stdout)["state"] == "plan"
+
+
+def test_lint_rejects_trivial_verify_commands_except_support(tmp_path):
+    repo(tmp_path)
+    package = make_package(tmp_path)
+    tasks = package / "tasks.md"
+    for cmd in ("true", ":", "exit 0", "echo ok", "printf 'ok'"):
+        tasks.write_text(
+            f"- [ ] Task\n  - id: task-value\n  - boundary: app.py\n  - verify: `{cmd}`\n  - expect: green\n",
+            encoding="utf-8",
+        )
+        res = cli(tmp_path, "plan-lint", "--static")
+        assert res.returncode == 1, cmd
+        assert any(g["rule"] == "PLAN-001" for g in json.loads(res.stdout)["gaps"]), cmd
+
+    tasks.write_text(
+        "- [ ] Chained\n  - id: task-value\n  - boundary: app.py\n"
+        "  - verify: `echo ok && test -f app.py`\n  - expect: green\n"
+        "- [ ] Support\n  - id: task-sup\n  - boundary: app.py\n"
+        "  - verify: `true`\n  - origin: support\n",
+        encoding="utf-8",
+    )
+    assert cli(tmp_path, "plan-lint", "--static").returncode == 0

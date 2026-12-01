@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/bin/sh \"${extensionPath}/skills/spec/hooks/spec-hook.sh\" --host gemini start"
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "type": "command",
+        "command": "/bin/sh \"${extensionPath}/skills/spec/hooks/spec-hook.sh\" --host gemini prompt"
+      }
+    ],
+    "BeforeTool": [
+      {
+        "type": "command",
+        "command": "/bin/sh \"${extensionPath}/skills/spec/hooks/spec-hook.sh\" --host gemini pre_tool"
+      }
+    ],
+    "AfterAgent": [
+      {
+        "type": "command",
+        "command": "/bin/sh \"${extensionPath}/skills/spec/hooks/spec-hook.sh\" --host gemini stop"
+      }
+    ]
+  }
+}

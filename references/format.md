@@ -1,6 +1,6 @@
 # V3 Package Format
 
-`spec.md` starts with `<!-- spec-format: 3 -->` and requires `Goal` (goal and done means), `Scope` and `Criteria`. Charter overrides, assumptions, forks, decisions and parked items are optional; Go writes Binding. Older full v3 packages remain valid.
+`spec.md` starts with `<!-- spec-format: 3 -->` and requires `Goal` (goal, done means, optional `review: required`), `Scope` and `Criteria`. Charter overrides, assumptions, forks, decisions and parked items are optional; Go writes Binding. Older full v3 packages remain valid.
 
 ```markdown
 ## Goal
@@ -40,4 +40,4 @@ Task ids are permanent slugs — never renumbered; every `task-` reference in `s
   - origin: planned
 ```
 
-`plan-go` freezes the package baseline once. Task progress comes from checkpoint, block, amend and unblock rows in `runs.jsonl`; `tasks.md` marks are a human view and `state.json` is advisory. A final gate row records one `checks` entry per distinct command and the delivery `product_tree` Git ID. A decision created from a fork uses the next `D<n>`/`P<n>` id and cites `F<n>` in its `by:` field.
+`plan-go` freezes the package baseline once. Task progress comes from checkpoint, block, amend and unblock rows in `runs.jsonl`; optional `review` rows record `verdict` (`pass`/`fail`) against a candidate `product_tree`. `tasks.md` marks are a human view and `state.json` is advisory. A final gate row records one `checks` entry per distinct command and the delivery `product_tree` Git ID. A decision created from a fork uses the next `D<n>`/`P<n>` id and cites `F<n>` in its `by:` field.

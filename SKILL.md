@@ -16,7 +16,7 @@ A v3 package stores `spec.md`, `tasks.md`, and `runs.jsonl` under `.spec/specs/Y
 
 `/spec` routes an unbound goal to `plan` (or the [two-call quick path](references/exec.md) for a small reversible goal on a clean checkout), an unfrozen bound package to `update`, and a frozen bound package to execution. Plan backward from failure, then `plan-go`.
 
-No session brief: run `python3 <skill-dir>/scripts/spec.py next`. On fresh failure evidence, replan within the frozen goal and acceptance. Stop uses verified checkpoints and unseen blockers; see [recovery](references/exec.md#delivery-recovery).
+No session brief: run `python3 <skill-dir>/scripts/spec.py next`. On fresh failure evidence, replan within the frozen goal and acceptance. Stop uses verified checkpoints and unseen blockers (or `reset_recommended` churn handoff to a fresh session); see [recovery](references/exec.md#delivery-recovery).
 
 ## Autonomy Contract
 
@@ -24,13 +24,13 @@ The user is the last resort, not the first; climb the ladder: resolve from repos
 
 ## Hard Rules
 
-1. Tasks require `id`, path-glob `boundary`, and backticked `verify`; optional `expect` runs a planning probe. Only recorded checkpoints advance the DAG.
+1. Tasks require `id`, path-glob `boundary`, and backticked non-trivial `verify` (no `true`, `:`, `exit 0`, or standalone `echo`/`printf` unless `origin: support`); optional `expect` runs a planning probe. Only recorded checkpoints advance the DAG.
 2. Before `plan-go`, edit only `.spec/`. `plan-go` fails fast on pre-existing foreign staged paths; unstaged dirt inside boundaries may deliver, outside blocks.
 3. Spec owns commit, archive, merge, and push; active or pending-handoff archived packages reject direct Git commit/push and hook bypasses (`--no-verify`, `-n`, `hooksPath`).
 4. Standard `plan-go` binds a non-protected branch (worktree from protected branches). Quick fixes verify in place and never commit or push. Never stash user changes.
 5. Boundary edits require a matching task or `plan-amend`; audit Bash diffs before verify.
 6. Irreversible forks require `by: user <reference>`. New dependencies and compatibility breaks need charter authority.
-7. `check` preflights the gate, re-verifies distinct frozen commands on the candidate tree, archives, and applies V4 (`--check-only` never verifies/delivers).
+7. `check` preflights the gate (including `spec.py review --pass` when `- review: required`), re-verifies distinct frozen commands on the candidate tree, archives, and applies V4 (`--check-only` never verifies/delivers).
 
 ## Entry & Sub-Intents
 

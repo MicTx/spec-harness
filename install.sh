@@ -43,6 +43,9 @@ FORCE="${FORCE:-0}"
 # and writes nothing, so user additions are visible before an upgrade.
 DRY_RUN="${DRY_RUN:-0}"
 PREFLIGHT_ONLY="${PREFLIGHT_ONLY:-0}"
+NO_HOOKS="${NO_HOOKS:-0}"
+FORCE_HOOKS="${FORCE_HOOKS:-0}"
+SPEC_NATIVE_PLUGIN="${SPEC_NATIVE_PLUGIN:-0}"
 PYTHON_BIN="${PYTHON_BIN:-}"
 
 # Hermes home resolution follows the Hermes agent's own lookup order:
@@ -489,6 +492,7 @@ for name in (
     "export_skill_package.py",
     "export_public_repo.py",
     "lint_workflows.py",
+    "package_agent_plugin.py",
     "payload_contract.py",
     "skill_watermark.py",
     "public_secret_scan.py",
@@ -860,10 +864,69 @@ preflight_targets() {
   done
 }
 
+native_plugin_hooks_for() {
+  local host="$1"
+  [ "${FORCE_HOOKS:-0}" != "1" ] || return 1
+  case "$host" in
+    claude|gemini|codex|pi) ;;
+    *) return 1 ;;
+  esac
+  if [ "${SPEC_NATIVE_PLUGIN:-0}" = "1" ]; then
+    printf '%s\n' "SPEC_NATIVE_PLUGIN=1"
+    return 0
+  fi
+  "$PYTHON_BIN" - "$host" "$HOME" "${PI_DIR:-$HOME/.pi}" <<'PY_NATIVE_PLUGIN'
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+host, home_arg, pi_dir_arg = sys.argv[1:]
+home = Path(home_arg)
+pi_root = Path(pi_dir_arg)
+
+
+def find_first(base: Path, suffix: tuple[str, ...]) -> Path | None:
+    if not base.is_dir():
+        return None
+    filename = suffix[-1]
+    for candidate in sorted(base.rglob(filename)):
+        if candidate.is_file() and candidate.parts[-len(suffix) :] == suffix:
+            return candidate
+    return None
+
+
+hit = None
+if host == "claude":
+    hit = find_first(home / ".claude" / "plugins", ("spec-harness", "hooks", "hooks.json"))
+elif host == "gemini":
+    direct = home / ".gemini" / "extensions" / "spec-harness" / "hooks" / "hooks.json"
+    hit = direct if direct.is_file() else find_first(home / ".gemini" / "extensions", ("spec-harness", "hooks", "hooks.json"))
+elif host == "codex":
+    hit = find_first(home / ".codex" / "plugins", ("spec-harness", "hooks", "hooks.json"))
+elif host == "pi":
+    hit = find_first(pi_root / "agent", ("spec-harness", "package.json"))
+
+if hit is not None:
+    print(hit)
+    raise SystemExit(0)
+raise SystemExit(1)
+PY_NATIVE_PLUGIN
+}
+
 install_hooks_for() {
   local host="$1"
   local runtime_dir="$2"
   local installed_root="$3"
+  local native_plugin
+  if [ "${NO_HOOKS:-0}" = "1" ]; then
+    log "Skipping $(host_label_for "$host") hook installation (--no-hooks / NO_HOOKS=1)."
+    return 0
+  fi
+  if native_plugin="$(native_plugin_hooks_for "$host")"; then
+    log "Native Spec plugin already provides hooks for $(host_label_for "$host") ($native_plugin); skipping settings hooks (set FORCE_HOOKS=1 to override)."
+    return 0
+  fi
   "$PYTHON_BIN" "$runtime_dir/scripts/install_hooks.py" --host "$host" --installed-root "$installed_root" --python-bin "$PYTHON_BIN"
 }
 
@@ -1116,7 +1179,7 @@ skill_link_current() {
     link_target="$(readlink "$link")"
     case "$link_target" in
       /*) ;;
-      *) link_target="$(cd "$(dirname "$link")" && cd "$(dirname "$link_target")" 2>/dev/null && printf '%s/%s\n' "$(pwd)" "$(basename "$target")")" || return 1 ;;
+      *) link_target="$(cd "$(dirname "$link")" && cd "$(dirname "$link_target")" 2>/dev/null && printf '%s/%s\n' "$(pwd)" "$(basename "$link_target")")" || return 1 ;;
     esac
     [ "$link_target" = "$claude_link" ] || return 1
     resolved="$(skill_link_resolve "$claude_link")" || return 1
@@ -1253,7 +1316,23 @@ dry_run_report() {
   done
 }
 
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --no-hooks) NO_HOOKS=1 ;;
+      --force-hooks) FORCE_HOOKS=1 ;;
+      -h|--help)
+        log "Usage: bash install.sh [--no-hooks] [--force-hooks]"
+        exit 0
+        ;;
+      *) fail "unknown option: $1" ;;
+    esac
+    shift
+  done
+}
+
 main() {
+  parse_args "$@"
   need_cmd mktemp
   PYTHON_BIN="$(resolve_python)" || fail "missing a working python3 or python on PATH (Windows: the python3 stub may be broken; install Python or ensure python is on PATH)"
   validate_inputs

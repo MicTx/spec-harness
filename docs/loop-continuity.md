@@ -9,11 +9,11 @@ On `main`, Stop follows actual verification evidence, not a fixed round counter.
 | What changed? | Next action |
 | --- | --- |
 | A verify passes and creates a checkpoint | Advance ready work. Run `spec.py check` when the package is ready for delivery. |
-| The same task and verify command fail on a previously unseen tree **and** with a previously unseen failure signature | Request a replan: test a different hypothesis or implementation, or work on an independent ready task. |
-| Only the log changes, the candidate or signature recurs, or the host replays a callback | Do not start another turn on that evidence. For example, A → B → A stops when A returns. |
+| The same task and verify command fail on a previously unseen tree | Request a replan: test a different hypothesis or implementation, or work on an independent ready task. The task failure gate still blocks after 4 identical signatures or 8 total failures. |
+| Only the log changes, the candidate tree recurs, or the host replays a callback | Do not start another turn on that evidence. For example, unchanged trees with noisy logs or returning trees (A → B → A) stop immediately. |
 | Only blocked work remains, or a decision needs authorization | End automatic continuation and preserve the evidence and pending decision. Independent ready work can still proceed. |
 
-A replan includes the frozen goal, affected open criteria, and the path to `runs.jsonl`. It changes the approach, not acceptance. For a final verify, a repeated blocker only earns another turn if the tested product tree and diagnostics are both new. Signatures discount runner noise but distinguish exit statuses, including an explicit exit `124` versus a timeout. Stop has no round quota; the [task failure gate](../references/exec.md#failure-ladder) and manual `check` still apply.
+A replan includes the frozen goal, affected open criteria, and the path to `runs.jsonl`. It changes the approach, not acceptance. For a final verify, a repeated blocker earns another turn when both the tested product tree and failure diagnostic are new. Signatures discount runner noise but distinguish exit statuses, including an explicit exit `124` versus a timeout. Stop has no round quota; the [task failure gate](../references/exec.md#failure-ladder) and manual `check` still apply.
 
 ## What came from Loop Transformer research?
 

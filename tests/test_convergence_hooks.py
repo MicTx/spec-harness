@@ -29,6 +29,7 @@ NOISY = (
     + 'echo "1 failed in 0.0${n}s /tmp/pytest-of-u/pytest-$n/t0 12:00:0$n" >&2; exit 1; }'
 )
 DISTINCT = "test ! -e fail-marker || { " + COUNTER + '; echo "AssertionError: case $n diverged"; exit 1; }'
+TERSE = 'test ! -e fail-marker || { echo "AssertionError: boom"; exit 1; }'
 # The diagnostic is a pure function of the candidate, so a returning candidate reproduces its failure.
 BY_CANDIDATE = 'test ! -e fail-marker || { echo "AssertionError: expected VALUE = 9, saw $(cat app.py)"; exit 1; }'
 GOAL = "Change the fixture value"
@@ -109,7 +110,7 @@ def _two_task_package(root: Path, verify: str, *, flood: bool = False) -> Path:
     tasks.write_text(
         tasks.read_text(encoding="utf-8")
         + "- [ ] Check the independent result\n"
-        + "  - id: task-next\n  - boundary: app.py\n  - verify: `true`\n  - expect: green\n",
+        + "  - id: task-next\n  - boundary: app.py\n  - verify: `test -f app.py`\n  - expect: green\n",
         encoding="utf-8",
     )
     assert cli(root, "plan-go").returncode == 0
@@ -234,7 +235,11 @@ def test_replan_reason_restates_the_failing_task_goal_criteria_and_evidence(tmp_
 # --- C2: stale attempts start no turn ---
 
 
-@pytest.mark.parametrize("verify", [DISTINCT, BY_CANDIDATE], ids=["novel-output", "identical-output"])
+@pytest.mark.parametrize(
+    "verify",
+    [DISTINCT, BY_CANDIDATE, NOISY],
+    ids=["novel-output", "identical-output", "noisy-timestamps"],
+)
 def test_output_from_an_unchanged_tree_does_not_keep_starting_turns(tmp_path, verify):
     package = _failing(tmp_path, verify)
     actions = []
@@ -250,9 +255,10 @@ def test_output_from_an_unchanged_tree_does_not_keep_starting_turns(tmp_path, ve
     _assert_delivery(_stop(tmp_path))
 
 
+@pytest.mark.parametrize("verify", [BY_CANDIDATE, TERSE], ids=["by-candidate", "same-assertion"])
 @pytest.mark.parametrize("candidates", [(1, 2, 1), (1, 2, 3, 1)], ids=["A-B-A", "A-B-C-A"])
-def test_returning_to_a_verified_candidate_and_failure_stops_the_loop(tmp_path, candidates):
-    package = _failing(tmp_path, BY_CANDIDATE)
+def test_returning_to_a_verified_candidate_and_failure_stops_the_loop(tmp_path, verify, candidates):
+    package = _failing(tmp_path, verify)
     actions = []
     for candidate in candidates:
         _candidate(tmp_path, candidate)
@@ -441,3 +447,81 @@ def test_unblock_resets_stop_antithrash_and_trailing_metadata_resumes(tmp_path: 
     assert cli(tmp_path, "verify", "task-value").returncode == 1
     retry_stop = _stop(tmp_path)
     assert retry_stop.block and "Replan from the evidence" in retry_stop.reason
+
+
+def test_distinct_trees_with_same_terse_assertion_continue_until_evidence_blocks(tmp_path: Path) -> None:
+    package = _failing(tmp_path, TERSE)
+    replans = []
+    for candidate in (1, 2, 3):
+        _candidate(tmp_path, candidate)
+        _fail(tmp_path)
+        replans.append(_stop(tmp_path))
+    assert [action.block for action in replans] == [True, True, True], _mismatches(replans, [True, True, True])
+    for action in replans:
+        _assert_replan_reason(action.reason)
+    evidence = _evidence(package)
+    assert len({tree for tree, _ in evidence}) == 3 and len({sig for _, sig in evidence}) == 1
+
+    # Fourth failure with the same terse signature hits evidence.py's [!] gate and halts Stop continuation.
+    _candidate(tmp_path, 4)
+    _fail(tmp_path)
+    stopped = _stop(tmp_path)
+    assert not stopped.block and "spec.py unblock task-value" in stopped.context
+
+    assert cli(tmp_path, "unblock", "task-value", "--reason", "new evidence").returncode == 0
+    _candidate(tmp_path, 5)
+    _fail(tmp_path)
+    resumed = _stop(tmp_path)
+    assert resumed.block
+    _assert_replan_reason(resumed.reason)
+
+
+def test_same_assertion_on_gate_continues_when_product_tree_changes_and_stops_on_return(tmp_path: Path) -> None:
+    repo(tmp_path)
+    verify = 'grep -qx "VALUE = 0" app.py || { echo "AssertionError: bad value"; exit 1; }'
+    started_package(tmp_path, verify=verify)
+    assert cli(tmp_path, "verify", "task-value").returncode == 0
+    _assert_delivery(_stop(tmp_path))
+    for candidate, expected in ((1, True), (2, False), (1, False)):
+        _candidate(tmp_path, candidate)
+        assert cli(tmp_path, "check").returncode == 1
+        action = _stop(tmp_path)
+        assert action.block is expected, action
+    _candidate(tmp_path, 0)
+    assert cli(tmp_path, "check").returncode == 0
+
+
+def test_reset_recommended_releases_stop_after_session_churn_and_resets_on_new_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import route
+
+    _failing(tmp_path, DISTINCT)
+    monkeypatch.setenv("SPEC_RESET_THRESHOLD", "3")
+    spec_hook.handle("prompt", {"cwd": str(tmp_path), "session_id": "s1", "prompt_id": "p1"})
+    for candidate in (1, 2):
+        _candidate(tmp_path, candidate)
+        _fail(tmp_path)
+        assert route.decide(tmp_path)["reset_recommended"] is False
+        assert _stop(tmp_path, session_id="s1").block is True
+
+    _candidate(tmp_path, 3)
+    _fail(tmp_path)
+    assert route.decide(tmp_path)["reset_recommended"] is True
+    released = _stop(tmp_path, session_id="s1")
+    assert not released.block and "spec.py next" in released.context
+
+    # Starting a fresh session advances turn_started and clears reset_recommended.
+    spec_hook.handle("prompt", {"cwd": str(tmp_path), "session_id": "s2", "prompt_id": "p2"})
+    assert route.decide(tmp_path)["reset_recommended"] is False
+    _candidate(tmp_path, 4)
+    _fail(tmp_path)
+    assert _stop(tmp_path, session_id="s2").block is True
+
+    # Threshold <= 0 disables the reset recommendation.
+    monkeypatch.setenv("SPEC_RESET_THRESHOLD", "0")
+    for candidate in (5, 6, 7):
+        _candidate(tmp_path, candidate)
+        _fail(tmp_path)
+        assert route.decide(tmp_path)["reset_recommended"] is False
+        assert _stop(tmp_path, session_id="s2").block is True

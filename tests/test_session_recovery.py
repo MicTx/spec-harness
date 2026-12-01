@@ -112,7 +112,7 @@ def _pending_texts(card: dict) -> list[str]:
     return pending
 
 
-def _two_tasks(root: Path, verify: str = "true") -> Path:
+def _two_tasks(root: Path, verify: str = "test -f app.py") -> Path:
     package = make_package(root, verify=verify)
     spec = package / "spec.md"
     spec.write_text(
@@ -126,7 +126,7 @@ def _two_tasks(root: Path, verify: str = "true") -> Path:
     tasks.write_text(
         tasks.read_text(encoding="utf-8")
         + "- [ ] Check the independent result\n"
-        + "  - id: task-next\n  - boundary: app.py\n  - verify: `true`\n  - expect: green\n",
+        + "  - id: task-next\n  - boundary: app.py\n  - verify: `test -f app.py`\n  - expect: green\n",
         encoding="utf-8",
     )
     result = cli(root, "plan-go")
@@ -377,7 +377,7 @@ def test_snapshot_cannot_override_live_task_gate_or_progress(tmp_path):
     _gate(package, tmp_path, ["changed path outside all task boundaries: other.txt"])
     card = _next_json(tmp_path)
     assert card["task"]["id"] == "task-value"
-    assert card["task"]["verify"] == "true"
+    assert card["task"]["verify"] == "test -f app.py"
     assert card["progress"] == expected["progress"]
     assert not card["gate"]["passed"]
     assert _pending_texts(card) == ["advisory clue"]
@@ -452,13 +452,13 @@ def test_prompt_reinjects_when_live_task_or_state_moves(tmp_path):
 
     tasks = package / "tasks.md"
     tasks.write_text(
-        tasks.read_text(encoding="utf-8").replace("- verify: `true`", "- verify: `test -f app.py`"),
+        tasks.read_text(encoding="utf-8").replace("- verify: `test -f app.py`", "- verify: `test -s app.py`"),
         encoding="utf-8",
     )
     changed_command = handle("prompt", _event(root))
     assert changed_command.context, "a changed verify command must re-inject"
 
-    _block(package, "task-value", "test -f app.py")
+    _block(package, "task-value", "test -s app.py")
     blocked = handle("prompt", _event(root))
     assert blocked.context, "a blocked task must re-inject"
 
@@ -475,7 +475,7 @@ def test_prompt_task_identity_change_reinjects_with_unchanged_progress(tmp_path)
     package = _two_tasks(tmp_path)
     before = route.decide(tmp_path)
     assert handle("prompt", _event(tmp_path)).context
-    _block(package, "task-value", "true")
+    _block(package, "task-value", "test -f app.py")
     after = route.decide(tmp_path)
     assert after["progress_token"] == before["progress_token"]
     assert after["state"] == before["state"] == "run"
@@ -848,13 +848,20 @@ def test_final_failure_recovery_matches_current_command_and_task_priority(tmp_pa
     assert cli(tmp_path, "verify", "task-value").returncode == 0
     disk.append_run(
         package,
-        {"kind": "run", "task": "task-value", "cmd": "true", "exit": 1, "final": True, "directive": "FINAL_RUNG"},
+        {
+            "kind": "run",
+            "task": "task-value",
+            "cmd": "test -f app.py",
+            "exit": 1,
+            "final": True,
+            "directive": "FINAL_RUNG",
+        },
     )
     # Independent ready work keeps priority over a checked task's failed final.
     ready = _next_json(tmp_path)
     assert ready["task"]["id"] == "task-next"
     assert "FINAL_RUNG" not in json.dumps(ready)
-    _block(package, "task-next", "true")
+    _block(package, "task-next", "test -f app.py")
     blocked = _next_json(tmp_path)
     assert "spec.py unblock task-next" in blocked["next"]
     assert not blocked["recovery"].get("final_failed")
@@ -862,7 +869,7 @@ def test_final_failure_recovery_matches_current_command_and_task_priority(tmp_pa
     assert cli(tmp_path, "verify", "task-next").returncode == 0
     assert "FINAL_RUNG" in _next_json(tmp_path)["next"]
     tasks = package / "tasks.md"
-    tasks.write_text(tasks.read_text().replace("- verify: `true`", "- verify: `false`", 1), encoding="utf-8")
+    tasks.write_text(tasks.read_text().replace("- verify: `test -f app.py`", "- verify: `false`", 1), encoding="utf-8")
     superseded = _next_json(tmp_path)
     assert "FINAL_RUNG" not in json.dumps(superseded)
     assert not superseded["recovery"].get("final_failed")

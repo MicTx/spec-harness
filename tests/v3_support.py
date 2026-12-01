@@ -30,7 +30,7 @@ def repo(root: Path) -> None:
     git(root, "checkout", "-qb", f"spec/{SLUG}")
 
 
-def make_package(root: Path, verify: str = "true", expect: str = "green") -> Path:
+def make_package(root: Path, verify: str = "test -f app.py", expect: str = "green") -> Path:
     package = root / ".spec" / "specs" / SLUG
     package.mkdir(parents=True)
     spec = f"""# Fixture
@@ -84,7 +84,7 @@ def cli(root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def started_package(root: Path, verify: str = "true", expect: str = "green") -> Path:
+def started_package(root: Path, verify: str = "test -f app.py", expect: str = "green") -> Path:
     package = make_package(root, verify=verify, expect=expect)
     result = cli(root, "plan-go")
     assert result.returncode == 0, result.stderr

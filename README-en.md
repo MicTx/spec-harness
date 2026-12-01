@@ -31,7 +31,13 @@ cd spec-harness
 bash install.sh
 ```
 
-Without `INSTALL_HOSTS`, the installer detects hosts. `INSTALL_PROFILE=core|full` is a compatibility alias for the same payload. The installer backs up replaced files and merges Spec-owned hooks without removing other entries. Preview with `DRY_RUN=1 bash install.sh`. A config entry does not prove the host loaded it; see [host behavior](docs/loop-continuity.md#host-behavior).
+Alternative installation channels:
+
+- **Native plugin packages** (Claude Code / Gemini CLI / Codex CLI / Pi / Agent Plugins 1.0 / dsh): install a matching plugin archive from [GitHub Releases](https://github.com/MicTx/spec-harness/releases), or build one from a maintainer checkout with `.maintainer/tools/release/package_agent_plugin.py --format <claude-code|gemini|codex|pi|agent-plugins|dsh>`.
+- **`npx skills`** (skill payload only): `npx skills add MicTx/spec-harness`
+- **`uv tool install`** (`spec-harness` updater CLI): `uv tool install git+https://github.com/MicTx/spec-harness` (or `uv tool install --from . spec-harness` from a local clone).
+
+Without `INSTALL_HOSTS`, the installer detects hosts. `INSTALL_PROFILE=core|full` is a compatibility alias for the same payload. The installer backs up replaced files and merges Spec-owned hooks without removing other entries. Preview with `DRY_RUN=1 bash install.sh`, or skip hook registration with `bash install.sh --no-hooks`. When a native Spec plugin is already installed for Claude Code, Gemini CLI, Codex, or Pi, the installer automatically skips duplicating settings-file hook entries unless `FORCE_HOOKS=1`. A config entry does not prove the host loaded it; see [host behavior](docs/loop-continuity.md#host-behavior).
 
 | Host | `INSTALL_HOSTS` |
 | --- | --- |

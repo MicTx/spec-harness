@@ -38,7 +38,7 @@ def _edit(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
-def _strict_package(root: Path, verify: str = "true") -> Path:
+def _strict_package(root: Path, verify: str = "test -f app.py") -> Path:
     """Build a V2=strict package before plan-go so the package charter is strict."""
     pkg = make_package(root, verify=verify)
     _edit(pkg / "spec.md", "- V2 scope: adjacent-fixes | charter.md", "- V2 scope: strict | charter.md")
@@ -65,14 +65,14 @@ def test_strict_verify_change_requires_user_authorization(tmp_path):
     assert cli(tmp_path, "plan-go").returncode == 0
     assert package.package_baseline(pkg)["charter"]["V2"] == "strict"
 
-    _edit(pkg / "tasks.md", "verify: `true`", "verify: `echo revised`")
+    _edit(pkg / "tasks.md", "verify: `test -f app.py`", "verify: `test -s app.py`")
     errors = _errors(tmp_path)
     assert any("verify changed after plan-go" in error for error in errors)
     assert not any("use plan-amend --revise" in error for error in errors)
 
     card = tmp_path / ".spec" / "revise-card.md"
     card.write_text(
-        "- [ ] Tighten the check\n  - id: task-value\n  - verify: `echo revised`\n  - expect: green\n",
+        "- [ ] Tighten the check\n  - id: task-value\n  - verify: `test -s app.py`\n  - expect: green\n",
         encoding="utf-8",
     )
     rejected = cli(tmp_path, "plan-amend", "--revise", "--file", str(card), "--by", "V1")
@@ -82,13 +82,13 @@ def test_strict_verify_change_requires_user_authorization(tmp_path):
 
     package.append_run(
         pkg,
-        {"kind": "amend", "task": "task-value", "cmd": "echo revised", "by": "V1", "ts": package.now()},
+        {"kind": "amend", "task": "task-value", "cmd": "test -s app.py", "by": "V1", "ts": package.now()},
     )
     assert any("verify changed after plan-go" in error for error in _errors(tmp_path))
 
     package.append_run(
         pkg,
-        {"kind": "amend", "task": "task-value", "cmd": "echo revised", "by": "user reviewer-1", "ts": package.now()},
+        {"kind": "amend", "task": "task-value", "cmd": "test -s app.py", "by": "user reviewer-1", "ts": package.now()},
     )
     assert not any("verify changed after plan-go" in error for error in _errors(tmp_path))
 
@@ -104,7 +104,7 @@ def test_failed_round_retry_reaches_green_gate(tmp_path):
     assert [record["task"] for record in baselines] == ["task-value"]
     assert baselines[0]["cmd"] == "test -f missing.txt" and baselines[0]["exit"] != 0
 
-    _edit(pkg / "tasks.md", "verify: `test -f missing.txt`", "verify: `true`")
+    _edit(pkg / "tasks.md", "verify: `test -f missing.txt`", "verify: `test -f app.py`")
     assert cli(tmp_path, "plan-go").returncode == 0
     assert package.package_baseline(pkg)["goal_fp"]
     assert cli(tmp_path, "verify", "task-value").returncode == 0
@@ -128,7 +128,7 @@ def test_adjacent_fixes_revise_records_authorization(tmp_path):
     # The shared charter drifts to strict after Go; the package's own V2 still governs.
     (tmp_path / ".spec" / "charter.md").write_text("- V2 scope: strict\n", encoding="utf-8")
 
-    _edit(tasks_path, "verify: `true`", "verify: `echo revised`")
+    _edit(tasks_path, "verify: `test -f app.py`", "verify: `test -s app.py`")
     errors = _errors(tmp_path)
     assert any("use plan-amend --revise" in error for error in errors)
     assert not any("verify changed after plan-go" in error for error in errors)
@@ -138,7 +138,7 @@ def test_adjacent_fixes_revise_records_authorization(tmp_path):
         "- [ ] Replace the fixture check\n"
         "  - id: task-value\n"
         "  - boundary: other.py\n"
-        "  - verify: `echo revised`\n"
+        "  - verify: `test -s app.py`\n"
         "  - expect: green\n"
         "  - origin: emergent\n",
         encoding="utf-8",
@@ -159,14 +159,14 @@ def test_adjacent_fixes_revise_records_authorization(tmp_path):
     assert replaced.boundary == "app.py"  # Go froze the task scope
     assert replaced.depends_on == ()
     assert replaced.origin == "planned"  # not the card's requested origin
-    assert replaced.command == "echo revised"
+    assert replaced.command == "test -s app.py"
     assert tasks_path.read_text(encoding="utf-8").startswith("- [ ] Replace the fixture check\n")
 
     amends = [record for record in _records(pkg) if record.get("kind") == "amend"]
     assert len(amends) == 1
     assert amends[0]["task"] == "task-value"
     assert amends[0]["by"] == "V1"
-    assert amends[0]["cmd"] == "echo revised"
+    assert amends[0]["cmd"] == "test -s app.py"
 
     assert not any("use plan-amend --revise" in error for error in _errors(tmp_path))
     assert cli(tmp_path, "verify", "task-value").returncode == 0

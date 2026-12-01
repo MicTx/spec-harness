@@ -16,16 +16,15 @@ def test_runtime_removals_and_line_budget():
     from payload_contract import SCRIPT_BLACKLIST
 
     scripts = ROOT / "scripts"
-    lines = sum(
-        len(path.read_text(encoding="utf-8").splitlines())
-        for path in scripts.glob("*.py")
-        if path.name not in SCRIPT_BLACKLIST
-    )
-    assert lines <= 4500
+    hooks = ROOT / "hooks"
+    paths = [path for path in scripts.glob("*.py") if path.name not in SCRIPT_BLACKLIST]
+    paths.extend(hooks.glob("*.py"))
+    lines = sum(len(path.read_text(encoding="utf-8").splitlines()) for path in paths)
+    assert lines <= 6500
     assert not (scripts / "ui_review.py").exists()
     assert not (scripts / "check_all.py").exists()
-    assert not (ROOT / "hooks" / "pre-commit").exists()
-    assert not (ROOT / "hooks" / "pre-push").exists()
+    assert not (hooks / "pre-commit").exists()
+    assert not (hooks / "pre-push").exists()
 
 
 def test_removed_cli_features_are_not_routed(tmp_path):

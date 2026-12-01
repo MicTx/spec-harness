@@ -159,6 +159,13 @@ def test_installer_exposes_version_command_and_preserves_foreign_executable(home
     assert (other_home / ".codex/skills/spec/SKILL.md").is_file()
 
 
+def test_version_without_host_installation_prints_package_version(home, capsys):
+    assert update_release.main(["--version"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("spec-harness ")
+    assert PROJECT_VERSION in out
+
+
 def test_update_preview_and_upgrade_preserve_hosts_and_preferences(home, release, monkeypatch, capsys):
     install(home, "claude", "full")
     install(home, "codex", "core")
@@ -495,3 +502,61 @@ def test_rollback_against_real_legacy_release(home, monkeypatch):
     assert update_release.main(["update", "--version", "2.0.0"]) == 0
     assert "version=2.0.0" in marker(home, "codex")
     assert (home / ".local/bin/spec-harness").is_file()
+
+
+def test_installer_no_hooks_flag_skips_host_hook_config(home):
+    env = {
+        "HOME": str(home),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "INSTALL_HOSTS": "claude,codex",
+    }
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--no-hooks"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Skipping Claude Code hook installation" in result.stdout
+    assert "Skipping Codex hook installation" in result.stdout
+    assert (home / ".claude/skills/spec/SKILL.md").is_file()
+    assert (home / ".codex/skills/spec/SKILL.md").is_file()
+    assert not (home / ".claude/settings.json").exists()
+    assert not (home / ".codex/hooks.json").exists()
+
+
+def test_installer_skips_hooks_when_native_plugin_installed_unless_forced(home):
+    for rel in (
+        ".claude/plugins/marketplaces/spec-harness/hooks/hooks.json",
+        ".gemini/extensions/spec-harness/hooks/hooks.json",
+        ".codex/plugins/local/spec-harness/hooks/hooks.json",
+        ".pi/agent/packages/spec-harness/package.json",
+    ):
+        target = home / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}\n", encoding="utf-8")
+
+    env = {
+        "HOME": str(home),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "INSTALL_HOSTS": "claude,gemini,codex,pi",
+    }
+    result = subprocess.run(["bash", str(INSTALLER)], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "Native Spec plugin already provides hooks for Claude Code" in result.stdout
+    assert "Native Spec plugin already provides hooks for Gemini CLI" in result.stdout
+    assert "Native Spec plugin already provides hooks for Codex" in result.stdout
+    assert "Native Spec plugin already provides hooks for Pi" in result.stdout
+    assert not (home / ".claude/settings.json").exists()
+    assert not (home / ".gemini/settings.json").exists()
+    assert not (home / ".codex/hooks.json").exists()
+    assert not (home / ".pi/agent/extensions/spec.ts").exists()
+
+    forced_env = {**env, "FORCE_HOOKS": "1"}
+    forced = subprocess.run(["bash", str(INSTALLER)], cwd=ROOT, env=forced_env, capture_output=True, text=True)
+    assert forced.returncode == 0, forced.stderr
+    assert (home / ".claude/settings.json").is_file()
+    assert (home / ".gemini/settings.json").is_file()
+    assert (home / ".codex/hooks.json").is_file()
+    assert (home / ".pi/agent/extensions/spec.ts").is_file()

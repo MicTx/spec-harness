@@ -6,5 +6,6 @@
   "homepage": "{{HOMEPAGE}}",
   "repository": "{{REPOSITORY}}",
   "license": "{{LICENSE}}",
-  "keywords": {{KEYWORDS}}
+  "keywords": {{KEYWORDS}},
+  "hooks": "./hooks/hooks.json"
 }

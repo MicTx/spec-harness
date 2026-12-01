@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CODEX_PLUGIN_ROOT}/skills/spec/hooks/spec-hook.sh\" --host codex start"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CODEX_PLUGIN_ROOT}/skills/spec/hooks/spec-hook.sh\" --host codex pre_tool"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CODEX_PLUGIN_ROOT}/skills/spec/hooks/spec-hook.sh\" --host codex stop"
+          }
+        ]
+      }
+    ]
+  }
+}

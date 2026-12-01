@@ -29,7 +29,7 @@ Before asking, resolve from disk evidence first; a card disk evidence can answer
 | V6 compatibility | `keep-public-api`, `deprecate`, or `break-ok` |
 | V7 blocked | `park-and-continue` or `stop-and-ask` |
 
-Repair entries use an ordinary package with `kind: repair` and `repair-of: <archived-slug>` metadata; no separate scaffold is required.
+Repair entries use an ordinary package with `kind: repair` and `repair-of: <archived-slug>` metadata; no separate scaffold is required. Add optional `- review: required` in `## Goal` to gate delivery on an independent `spec.py review --pass` receipt for the current candidate `product_tree`.
 
 ## Red-first pattern
 
@@ -37,7 +37,7 @@ Candidates pass static lint before writing; `plan-lint --static` skips execution
 
 ## Lint
 
-- `PLAN-001`: one executable verify per task; run a planning probe only when `expect` is declared. Slow probes produce warnings.
+- `PLAN-001`: one executable non-trivial verify per task (rejects `true`, `:`, `exit 0`, and standalone `echo`/`printf` on non-`support` tasks); run a planning probe only when `expect` is declared. Slow probes produce warnings.
 - `PLAN-002`: concrete task boundaries contained by Scope; use `new:` for planned additions.
 - `PLAN-003`: charter values and authority for irreversible work.
 - `PLAN-004`: observable goal, unique criteria, stable task ids and resolvable references.

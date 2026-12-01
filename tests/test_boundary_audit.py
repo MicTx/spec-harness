@@ -14,7 +14,11 @@ def test_narrow_glob_does_not_admit_nested_paths(tmp_path):
     repo(tmp_path)
     package = make_package(tmp_path)
     (package / "tasks.md").write_text(
-        "- [ ] Narrow boundary\n  - id: task-value\n  - boundary: src/*.py\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Narrow boundary\n"
+        "  - id: task-value\n"
+        "  - boundary: src/*.py\n"
+        "  - verify: `test -f app.py`\n"
+        "  - expect: green\n",
         encoding="utf-8",
     )
     (tmp_path / "src" / "deep").mkdir(parents=True)

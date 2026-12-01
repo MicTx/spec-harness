@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 import subprocess
 import sys
 import time
@@ -130,8 +132,10 @@ def _all_tasks(records: list) -> tuple[list, list[str]]:
 def _execute(root: Path, command: str) -> tuple[dict, str, str]:
     started = time.monotonic()
     timeout = project_verify_timeout()
+    wrapper = os.environ.get("SPEC_VERIFY_WRAPPER", "").strip()
+    args = [*shlex.split(wrapper), "sh", "-c", command] if wrapper else command
     try:
-        completed = subprocess.run(command, shell=True, cwd=root, capture_output=True, timeout=timeout)
+        completed = subprocess.run(args, shell=not wrapper, cwd=root, capture_output=True, timeout=timeout)
         notice = ""
     except subprocess.TimeoutExpired as exc:
         completed = subprocess.CompletedProcess(command, 124, (exc.stdout or b"")[-4096:], (exc.stderr or b"")[-4096:])

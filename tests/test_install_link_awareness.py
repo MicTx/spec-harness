@@ -328,6 +328,33 @@ def test_shared_agents_link_through_claude_preserves_magpie_chain(tmp_path):
 
 
 @requires_bash
+def test_relative_shared_agents_link_through_claude_preserves_magpie_chain(tmp_path):
+    """Relative agents -> claude symlinks must resolve without unbound-variable crashes under set -u."""
+    import os
+    import shutil
+
+    home = tmp_path / "home"
+    home.mkdir()
+    entity = tmp_path / "magpie" / "library" / "skills" / "spec"
+    assert run_installer(home, {"INSTALL_HOSTS": "claude"}).returncode == 0
+
+    entity.parent.mkdir(parents=True)
+    shutil.move(str(claude_target(home)), str(entity))
+    claude_target(home).symlink_to(entity, target_is_directory=True)
+    shared = home / ".agents" / "skills" / "spec"
+    shared.parent.mkdir(parents=True)
+    shared.symlink_to(os.path.relpath(claude_target(home), shared.parent), target_is_directory=True)
+
+    preview = run_installer(home, {"INSTALL_HOSTS": "claude,agents", "DRY_RUN": "1"})
+    assert preview.returncode == 0, preview.stderr
+    assert "already current via symlink: Shared Agents" in preview.stdout
+    result = run_installer(home, {"INSTALL_HOSTS": "claude,agents"})
+    assert result.returncode == 0, result.stderr
+    assert shared.is_symlink() and claude_target(home).is_symlink()
+    assert shared.resolve() == entity.resolve()
+
+
+@requires_bash
 def test_symlink_current_host_still_refreshes_stale_hooks(tmp_path):
     import json
 

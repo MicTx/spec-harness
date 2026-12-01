@@ -1,0 +1,11 @@
+{
+  "name": "{{NAME}}",
+  "version": "{{VERSION}}",
+  "description": "{{DESCRIPTION}}",
+  "homepage": "{{HOMEPAGE}}",
+  "repository": "{{REPOSITORY}}",
+  "license": "{{LICENSE}}",
+  "keywords": {{KEYWORDS}},
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json"
+}

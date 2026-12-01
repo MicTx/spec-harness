@@ -31,7 +31,13 @@ cd spec-harness
 bash install.sh
 ```
 
-未设置 `INSTALL_HOSTS` 时，安装器自动探测宿主。`INSTALL_PROFILE=core|full` 是兼容别名，安装同一载荷。安装器备份旧文件并只替换 Spec 自己的 hook；`DRY_RUN=1 bash install.sh` 可先查看目标。配置写入不代表宿主已加载；[宿主事件说明](docs/loop-continuity.zh.md#宿主与手动恢复)列出区别。
+也可以按宿主生态选择其他安装方式：
+
+- **原生插件包**（适合 Claude Code / Gemini CLI / Codex CLI / Pi / Agent Plugins 1.0 / dsh）：从 [GitHub Releases](https://github.com/MicTx/spec-harness/releases) 下载对应插件压缩包，或在源码仓库使用 `.maintainer/tools/release/package_agent_plugin.py --format <claude-code|gemini|codex|pi|agent-plugins|dsh>` 构建。
+- **`npx skills`**（只安装 `SKILL.md` 技能载荷）：`npx skills add MicTx/spec-harness`
+- **`uv tool install`**（安装 `spec-harness` 更新 CLI）：`uv tool install git+https://github.com/MicTx/spec-harness`（本地克隆可用 `uv tool install --from . spec-harness`）。
+
+未设置 `INSTALL_HOSTS` 时，安装器自动探测宿主。`INSTALL_PROFILE=core|full` 是兼容别名，安装同一载荷。安装器备份旧文件并只替换 Spec 自己的 hook；`DRY_RUN=1 bash install.sh` 可先查看目标，`bash install.sh --no-hooks` 可跳过写入宿主 hook 配置。如果检测到宿主已安装 Spec 原生插件，安装器会自动跳过重复写入 settings 中的 hook 项（可用 `FORCE_HOOKS=1` 覆盖）。配置写入不代表宿主已加载；[宿主事件说明](docs/loop-continuity.zh.md#宿主与手动恢复)列出区别。
 
 | 宿主 | `INSTALL_HOSTS` |
 | --- | --- |

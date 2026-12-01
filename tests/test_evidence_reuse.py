@@ -77,6 +77,6 @@ def test_plan_fresh_skip(tmp_path):
 
 def test_baseline_fp_recorded(tmp_path):
     repo(tmp_path)
-    pkg = started_package(tmp_path, verify="true")
+    pkg = started_package(tmp_path, verify="test -f app.py")
     records = _records(pkg)
     assert [r for r in records if r.get("kind") == "baseline" and r.get("task") == "task-value" and r.get("tree_fp")]

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +65,13 @@ def parser() -> argparse.ArgumentParser:
     unblock.add_argument("task_id")
     unblock.add_argument("--reason", required=True)
     sub("check").add_argument("--check-only", action="store_true")
+    review = sub("review")
+    mode = review.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--context", action="store_true")
+    mode.add_argument("--pass", dest="verdict", action="store_const", const="pass")
+    mode.add_argument("--fail", dest="verdict", action="store_const", const="fail")
+    review.add_argument("--by", default="")
+    review.add_argument("summary", nargs="?")
     sub("purge").add_argument("--check", action="store_true")
     doctor = sub("doctor")
     doctor.add_argument("--fix", action="store_true")
@@ -101,6 +109,33 @@ def append_decision(root: Path, slug: str, args: argparse.Namespace) -> dict:
     if args.park and package.package_baseline(directory):
         package.append_run(directory, dict(kind="park", id=identifier, ts=package.now()))
     return {"id": identifier, "section": name, "by": args.by}
+
+
+def run_review(root: Path, slug: str, args: argparse.Namespace) -> dict:
+    directory, spec, tasks = package.require_execution_started(root, slug)
+    records = package.parse_tasks(tasks)
+    patterns = tuple(p for t in records for p in t.globs)
+    base = str(package.package_baseline(directory).get("head") or "") or gitx.head(root)
+    if args.context:
+        with gitx.temporary_index(root) as env:
+            package.refresh_product_tree(root, env)
+            tree = package.owned_product_tree(root, env, patterns, gitx.head(root))
+            raw = gitx.git(root, "diff-tree", "-r", "--name-only", "-z", base, tree, env=env, text=False).stdout
+            changed = [os.fsdecode(p) for p in raw.split(b"\0") if p and package.product_path(p)]
+            stat = gitx.git(root, "diff", "--stat", base, tree, env=env).stdout.strip()[:2000]
+            diff = gitx.git(root, "diff", "--no-color", base, tree, env=env).stdout[:6000]
+        goal = next((ln[2:].strip() for ln in spec.splitlines() if ln.startswith("- goal:")), "")
+        crit = [{"id": k, "text": t, "task": tid} for k, t, tid in package.criteria(spec)]
+        return dict(
+            slug=slug, goal=goal, criteria=crit, product_tree=tree, changed_files=changed, diff_stat=stat, diff=diff
+        )
+    by, summary = args.by.strip(), (args.summary or "").strip()
+    if not by or not summary:
+        raise ValueError("review --pass/--fail requires --by '<reviewer>' and a summary")
+    tree = package.candidate_product_tree(root, records)
+    row = dict(kind="review", verdict=args.verdict, product_tree=tree, by=by, summary=summary, ts=package.now())
+    package.append_run(directory, row)
+    return {"slug": slug, **row}
 
 
 DELIVERY_ERRORS = (OSError, ValueError, KeyError, subprocess.SubprocessError)
@@ -196,6 +231,14 @@ def emit(args: argparse.Namespace, result: dict) -> None:
     elif "tracked_before" in result:
         t0, t1 = result["tracked_before"], result["tracked_after"]
         print(f"purge: local={result['local_mode']}, tracked={t0}->{t1}, files={result['files_on_disk']}")
+    elif "diff_stat" in result:
+        print(f"{result['slug']} review context ({result['product_tree'][:12]}): {result['goal']}")
+        print("Changed: " + (", ".join(result["changed_files"]) or "none"))
+        for block in (result["diff_stat"], result["diff"]):
+            if block:
+                print(block)
+    elif "verdict" in result:
+        print(f"{result['slug']}: review {result['verdict']} ({result['product_tree'][:12]}) by {result['by']}")
     else:
         status = "ready" if result.get("ready", result.get("passed", True)) else "blocked"
         print(f"{result.get('slug') or args.command}: {status}")
@@ -269,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
             result = append_decision(root, slug, args)
         elif args.command in {"check", "done"}:
             result = delivery_check(root, slug, args, recover=recover)
+        elif args.command == "review":
+            result = run_review(root, slug, args)
         elif args.command == "push":
             archived, spec, _ = package.read_archived_package(root, slug)
             finish, _ = package.effective_finish(archived, spec)

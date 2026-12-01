@@ -4,6 +4,26 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.2.0] - 2026-12-01
+
+### Added
+
+- **Deterministic `review` receipt gate**: packages can declare `- review: required` in `## Goal` and use `spec.py review --context|--pass|--fail --by '<reviewer>' '<summary>'` so `check` and `done` verify that an independent review receipt matches the current candidate `product_tree`.
+- **Context-reset handoff signal**: `route.decide()` sets `reset_recommended` when per-session verify churn reaches `SPEC_RESET_THRESHOLD` (default `6`, `<= 0` disables), allowing Stop hooks to release cleanly with a fresh-session handoff hint instead of spinning in long transcripts.
+- **External worktree awareness & optional sandbox wrapper**: `plan-go` binds existing non-protected external linked worktrees in place and anchors protected external worktrees under the primary repository root; `SPEC_VERIFY_WRAPPER` wraps verify commands while preserving exit codes, timeouts, and failure signatures.
+- **Gitignored toolchain linking in private candidate checkouts**: `materialize_tree()` links ignored top-level toolchain/cache directories (`node_modules`, `.venv`, `venv`, `target`, `.tox`, `vendor`, etc.) plus validated `SPEC_CANDIDATE_LINKS` paths into the private candidate checkout without mutating the verified product tree.
+- **Native plugin hook manifests & `uv tool` distribution**: `agent-plugin/` templates and the plugin packager now support `claude-code` (with bundled `hooks/hooks.json`), `gemini`, `codex`, `pi`, `agent-plugins`, and `dsh`; `pyproject.toml` exposes the `spec-harness` console entry point (`updater.update_release:main`) for `uv tool install`, and `install.sh` adds `--no-hooks` / `--force-hooks` plus native-plugin hook detection.
+
+### Changed
+
+- **Trivial-verify planning lint & module split**: `PLAN-001` rejects no-op `verify` commands (`true`, `:`, `exit 0`, standalone `echo`/`printf`) on non-`support` tasks; `scripts/package.py` is split into `pkg_parse.py`, `ledger.py`, and `package.py` with compatibility re-exports and a unified `scripts/*.py + hooks/*.py <= 6500` runtime LOC budget.
+
+### Fixed
+
+- **Hook pending-handoff & `P0 local-commit` resolution**: aligned `hooks/spec_hook.py` with `.spec/specs/archive/<slug>/runs.jsonl` and `park-decision` (`id`/`choice`) fields so `P0 local-commit` unlocks Git commands and local-mode primary handoffs are enforced.
+- **Stop continuation vs. task failure ladder**: aligned `_new_execution_evidence` so a genuinely unseen `tree_fp` continues through the 4-same-signature / 8-total-failure ladder in `evidence.py`, while unchanged trees, `A -> B -> A` loops, and repeated final-gate `check` blockers still halt immediately.
+- **Installer symlink & blacklist parity**: fixed `skill_link_current()` expanding unbound `$target` instead of `$link_target` under `set -u` on relative `agents` symlinks, and synced the installer's inline script blacklist with `payload_contract.py`.
+
 ## [3.1.0] - 2026-11-30
 
 ### Breaking

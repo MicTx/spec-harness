@@ -14,37 +14,15 @@ from pathlib import Path
 import charter
 import gitx
 from local_evidence import ensure_runtime_ignores, ignore_package, prune_quick_exclude
-from package import (
-    SLUG_RE,
-    TASK_RE,
-    amend_authorized,
-    append_run,
-    criteria,
-    dependency_errors,
-    extract_branch,
-    foreign_index_paths,
-    frozen_charter,
-    goal_fingerprint,
-    now,
-    package_baseline,
-    package_dir,
-    package_kind,
-    parse_charter,
-    parse_forks,
-    parse_tasks,
-    path_matches,
-    primary_root,
-    read_package,
-    repair_origin,
-    require_execution_started,
-    runs,
-    scope_patterns,
-    seal_freeze,
-    section,
-    specs_root,
-    staged_product_tree,
-    tree_fingerprint,
-)
+
+# isort: off
+from package import SLUG_RE, TASK_RE, amend_authorized, append_run, criteria, dependency_errors, extract_branch
+from package import foreign_index_paths, frozen_charter, goal_fingerprint, now, package_baseline, package_dir
+from package import package_kind, package_review_required, parse_charter, parse_forks, parse_tasks, path_matches
+from package import primary_root, read_package, repair_origin, require_execution_started, runs, scope_patterns
+from package import seal_freeze, section, specs_root, staged_product_tree, tree_fingerprint
+
+# isort: on
 from runtime_budget import project_verify_timeout
 
 VALID_ORIGINS = {"planned", "emergent", "support"}
@@ -72,6 +50,13 @@ def _irreversible_token(path: str) -> str:
 
 def _gap(rule: str, detail: str, ask: str, task: str | None = None) -> dict:
     return {"rule": rule, **({"task": task} if task else {}), "detail": detail, "ask": ask}
+
+
+def _is_trivial_verify(command: str) -> bool:
+    s = command.strip()
+    if re.fullmatch(r"(?:true|:|exit\s+0)", s):
+        return True
+    return not any(op in s for op in ("&&", "||", ";", "|")) and bool(re.match(r"^(?:echo|printf)(?:\s|$)", s))
 
 
 def _literal_prefix(pattern: str) -> str:
@@ -159,7 +144,9 @@ def _verify(root: Path, command: str, package: Path | None = None) -> tuple[int,
     started = time.monotonic()
     timeout = project_verify_timeout()
     try:
-        completed = subprocess.run(command, shell=True, cwd=root, capture_output=True, timeout=timeout)
+        wrapper = os.environ.get("SPEC_VERIFY_WRAPPER", "").strip()
+        args = [*shlex.split(wrapper), "sh", "-c", command] if wrapper else command
+        completed = subprocess.run(args, shell=not wrapper, cwd=root, capture_output=True, timeout=timeout)
         return completed.returncode, round(time.monotonic() - started, 3), ""
     except subprocess.TimeoutExpired:
         return 124, round(time.monotonic() - started, 3), f"verify timed out after {timeout}s"
@@ -297,6 +284,8 @@ def lint(
             add("PLAN-001", "invalid expect", "Use red or green, or omit the baseline probe.", task.id)
         if not task.command or task.verify != f"`{task.command}`":
             add("PLAN-001", "invalid verify", "Provide exactly one backticked command.", task.id)
+        elif task.origin != "support" and _is_trivial_verify(task.command):
+            add("PLAN-001", "trivial verify command", "Use a command that checks observable behavior.", task.id)
     by_id = {record.id: record for record in records}
     for task in records:
         ancestors: set[str] = set()
@@ -353,7 +342,14 @@ def lint(
     }
 
 
-def _spec_worktree(root: Path, slug: str, branch: str) -> Path:
+def _is_linked_worktree(root: Path) -> bool:
+    """Return True when root is a linked Git worktree rather than the primary checkout."""
+    res = gitx.git(root, "rev-parse", "--git-dir", "--git-common-dir", check=False)
+    lines = res.stdout.splitlines() if res.returncode == 0 else []
+    return len(lines) == 2 and (root / lines[0]).resolve() != (root / lines[1]).resolve()
+
+
+def _spec_worktree(root: Path, slug: str, branch: str, base: str = "") -> Path:
     """Create (or reuse) the linked worktree that executes the package."""
     target = root / ".spec" / "worktrees" / slug
     ensure_runtime_ignores(root)
@@ -364,7 +360,8 @@ def _spec_worktree(root: Path, slug: str, branch: str) -> Path:
             raise ValueError(f"worktree path is not bound to {branch}: {target}")
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
-    result = gitx.git(root, "worktree", "add", str(target), "-b", branch, check=False)
+    ref = [base] if base else []
+    result = gitx.git(root, "worktree", "add", str(target), "-b", branch, *ref, check=False)
     if result.returncode != 0 and "already exists" in result.stderr:
         result = gitx.git(root, "worktree", "add", str(target), branch, check=False)
     if result.returncode != 0:
@@ -467,7 +464,8 @@ def go(root: Path, slug: str, *, quick: bool = False) -> dict:
         gate = lint(root, slug, static=True, policy=policy)
         if not gate["ready"]:
             return gate
-        worktree = _spec_worktree(root, slug, branch)
+        wt_host = primary_root(root) if _is_linked_worktree(root) else root
+        worktree = _spec_worktree(wt_host, slug, branch, gitx.head(root))
         destination = worktree / ".spec" / "specs" / slug
         if destination.exists():
             raise ValueError(f"worktree package already exists: {destination}")
@@ -508,6 +506,7 @@ def go(root: Path, slug: str, *, quick: bool = False) -> dict:
         "criteria": criteria(frozen_spec),
         "goal_fp": goal_fingerprint(frozen_spec),
         "finish": "worktree" if quick else policy["V4"],
+        "review_required": package_review_required(frozen_spec),
         "charter": policy,
         "charter_overrides": parse_charter(frozen_spec),
         "spec_lines": len(frozen_spec.splitlines()),

@@ -41,12 +41,12 @@ def test_package_only_checkpoint_preserves_other_task_evidence_freshness(tmp_pat
         "- [ ] First\n"
         "  - id: task-one\n"
         "  - boundary: app.py\n"
-        "  - verify: `true`\n"
+        "  - verify: `test -f app.py`\n"
         "  - expect: green\n"
         "- [ ] Second\n"
         "  - id: task-two\n"
         "  - boundary: app.py\n"
-        "  - verify: `true`\n"
+        "  - verify: `test -f app.py`\n"
         "  - expect: green\n",
         encoding="utf-8",
     )
@@ -127,7 +127,7 @@ def test_final_evidence_is_explicitly_marked(tmp_path):
 
 def test_timeout_is_recorded_as_failure_evidence(tmp_path, monkeypatch):
     repo(tmp_path)
-    package = started_package(tmp_path, verify="true")
+    package = started_package(tmp_path)
 
     class StubSubprocess:
         TimeoutExpired = subprocess.TimeoutExpired
@@ -184,12 +184,12 @@ def test_verify_rejects_a_task_before_its_dependency(tmp_path):
         "- [ ] First\n"
         "  - id: first\n"
         "  - boundary: app.py\n"
-        "  - verify: `true`\n"
+        "  - verify: `test -f app.py`\n"
         "  - expect: green\n"
         "- [ ] Second\n"
         "  - id: second\n"
         "  - boundary: app.py\n"
-        "  - verify: `true`\n"
+        "  - verify: `test -f app.py`\n"
         "  - expect: green\n"
         "  - depends-on: first\n",
         encoding="utf-8",
@@ -292,7 +292,7 @@ def test_auto_block_continues_to_independent_ready_work(tmp_path):
         "- [ ] Independent path\n"
         "  - id: independent\n"
         "  - boundary: app.py\n"
-        "  - verify: `true`\n"
+        "  - verify: `test -f app.py`\n"
         "  - expect: green\n",
         encoding="utf-8",
     )
@@ -338,7 +338,11 @@ def test_checkpoint_stages_only_concrete_paths_inside_a_narrow_boundary(tmp_path
         encoding="utf-8",
     )
     (package / "tasks.md").write_text(
-        "- [ ] Narrow staging\n  - id: task-value\n  - boundary: src/*.py\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Narrow staging\n"
+        "  - id: task-value\n"
+        "  - boundary: src/*.py\n"
+        "  - verify: `test -f app.py`\n"
+        "  - expect: green\n",
         encoding="utf-8",
     )
     assert cli(tmp_path, "plan-go").returncode == 0
@@ -364,3 +368,41 @@ def test_checkpoint_stages_only_concrete_paths_inside_a_narrow_boundary(tmp_path
         text=True,
     ).stdout
     assert "src/deep/nested.py" in status
+
+
+def test_verify_wrapper_wraps_command_and_preserves_exit_and_timeout(tmp_path, monkeypatch):
+    import plan
+
+    repo(tmp_path)
+    marker = tmp_path / "wrapped.log"
+    wrapper = tmp_path / "wrap.py"
+    wrapper.write_text(
+        "import os, subprocess, sys\n"
+        "open(os.environ['WRAP_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(subprocess.run(sys.argv[1:]).returncode)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WRAP_LOG", str(marker))
+    monkeypatch.setenv("SPEC_VERIFY_WRAPPER", f"{sys.executable} {wrapper}")
+
+    ok_res, out, err = evidence._execute(tmp_path, "printf wrapped-ok")
+    assert ok_res["exit"] == 0 and out == "wrapped-ok" and err == ""
+    assert "sh -c printf wrapped-ok" in marker.read_text(encoding="utf-8")
+    assert plan._verify(tmp_path, "printf plan-ok")[0] == 0
+
+    fail_res, _, _ = evidence._execute(tmp_path, "exit 7")
+    assert fail_res["exit"] == 7 and fail_res["sig"]
+
+    class TimeoutSubprocess:
+        TimeoutExpired = subprocess.TimeoutExpired
+        CompletedProcess = subprocess.CompletedProcess
+
+        @staticmethod
+        def run(args, **kwargs):
+            assert isinstance(args, list) and args[:2] == [sys.executable, str(wrapper)]
+            assert kwargs.get("shell") is False
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(evidence, "subprocess", TimeoutSubprocess)
+    to_res, _, to_err = evidence._execute(tmp_path, "sleep 1")
+    assert to_res["exit"] == 124 and to_err.startswith("Spec verify timed out")

@@ -8,7 +8,7 @@ import package
 from tests.v3_support import SLUG, cli, git, make_package, repo
 
 
-def _minimal(root, *, override="", verify="true"):
+def _minimal(root, *, override="", verify="test -f app.py"):
     directory = make_package(root)
     (directory / "spec.md").write_text(
         "# Compact fixture\n<!-- spec-format: 3 -->\n\n"
@@ -23,7 +23,7 @@ def _minimal(root, *, override="", verify="true"):
 
 def test_minimal_plan_executes_no_implicit_baseline_or_charter_write(tmp_path):
     repo(tmp_path)
-    directory = _minimal(tmp_path, verify="printf x >> .spec/verify-count")
+    directory = _minimal(tmp_path, verify="printf x >> .spec/verify-count && test -f app.py")
     marker = tmp_path / ".spec" / "verify-count"
     assert cli(tmp_path, "--slug", SLUG, "plan-lint").returncode == 0
     assert cli(tmp_path, "--slug", SLUG, "plan-go").returncode == 0

@@ -155,7 +155,7 @@ def test_check_recovers_final_failure_without_switching_commands(tmp_path):
 
 def test_check_only_cannot_execute_changed_evidence(tmp_path):
     repo(tmp_path)
-    started_package(tmp_path, verify="printf x >> .spec/verify-count")
+    started_package(tmp_path, verify="printf x >> .spec/verify-count && test -f app.py")
     assert cli(tmp_path, "verify", "task-value").returncode == 0
     (tmp_path / "app.py").write_text("VALUE = 7\n", encoding="utf-8")
     counter = tmp_path / ".spec/verify-count"
@@ -169,7 +169,7 @@ def test_check_only_cannot_execute_changed_evidence(tmp_path):
 def test_done_does_not_execute_a_drifted_command(tmp_path):
     directory = _finished_package(tmp_path)
     tasks = directory / "tasks.md"
-    tasks.write_text(tasks.read_text().replace("`true`", "`touch .spec/not-authorized`"), encoding="utf-8")
+    tasks.write_text(tasks.read_text().replace("`test -f app.py`", "`touch .spec/not-authorized`"), encoding="utf-8")
     for entrypoint in (("check",), ("done",), ("verify", "--all")):
         refused = cli(tmp_path, *entrypoint)
         assert refused.returncode == 1
@@ -193,7 +193,7 @@ def test_check_preflights_a_forged_new_task_before_running_any_command(tmp_path)
 def test_check_rejects_extra_verify_text_even_when_the_first_command_is_frozen(tmp_path):
     directory = _finished_package(tmp_path)
     tasks = directory / "tasks.md"
-    tasks.write_text(tasks.read_text().replace("`true`", "`true` `touch .spec/unauthorized`"))
+    tasks.write_text(tasks.read_text().replace("`test -f app.py`", "`test -f app.py` `touch .spec/unauthorized`"))
     result = cli(tmp_path, "check")
     assert result.returncode == 1
     assert any(item["code"] == "plan-integrity" for item in json.loads(result.stdout)["findings"])
@@ -221,7 +221,7 @@ def test_check_blocks_a_criterion_retargeted_to_an_unrelated_passing_task(tmp_pa
     spec.write_text(spec.read_text().replace("## Decisions", "- C2 | Supporting evidence | task-other\n## Decisions"))
     tasks.write_text(
         tasks.read_text() + "\n- [ ] Support\n  - id: task-other\n  - boundary: app.py\n"
-        "  - verify: `true`\n  - expect: green\n"
+        "  - verify: `test -f app.py`\n  - expect: green\n"
     )
     assert cli(tmp_path, "plan-go").returncode == 0
     assert cli(tmp_path, "verify", "--all").returncode == 0
@@ -268,7 +268,9 @@ def test_plan_amend_records_a_new_task_as_an_authorized_command(tmp_path):
         )
     )
     draft = tmp_path / ".spec/amend.md"
-    draft.write_text("- [ ] Extra\n  - id: task-extra\n  - boundary: app.py\n  - verify: `true`\n  - expect: green\n")
+    draft.write_text(
+        "- [ ] Extra\n  - id: task-extra\n  - boundary: app.py\n  - verify: `test -f app.py`\n  - expect: green\n"
+    )
     amended = cli(tmp_path, "plan-amend", "--file", str(draft))
     assert amended.returncode == 0, amended.stderr
     tasks = directory / "tasks.md"
@@ -359,3 +361,113 @@ def test_check_done_chains_push_delivery(tmp_path):
     assert payload["finish"] == "push"
     assert payload["push"]["pushed"] is True
     assert (tmp_path / ".spec/specs/archive" / SLUG / "completion-summary.md").is_file()
+
+
+def test_check_links_gitignored_toolchains_in_materialized_candidate_and_hides_outside_dirt(tmp_path):
+    repo(tmp_path)
+    gitignore = tmp_path / ".gitignore"
+    gitignore.write_text(gitignore.read_text(encoding="utf-8") + "node_modules/\n.venv/\n", encoding="utf-8")
+    git(tmp_path, "add", ".gitignore")
+    git(tmp_path, "commit", "-qm", "ignore toolchains")
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "node_modules" / "pkg" / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "tool").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    cmd = (
+        "test -f node_modules/pkg/index.js && test -f .venv/bin/tool "
+        "&& test ! -e outside.txt && test ! -e dist/leak.txt "
+        "&& printf ok > node_modules/.cache-stamp"
+    )
+    started_package(tmp_path, verify=cmd)
+    assert cli(tmp_path, "verify", "task-value").returncode == 0
+
+    # Unignored directory in CANDIDATE_TOOLCHAIN_DIRS must NOT be linked into candidate.
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "leak.txt").write_text("not-ignored\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("unstaged out-of-boundary dirt\n", encoding="utf-8")
+
+    result = cli(tmp_path, "check")
+
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    payload = json.loads(result.stdout)
+    assert payload["passed"] is True
+    assert payload["verification"] == "passed"
+    assert not any(item["code"] == "tree-changed" for item in payload["findings"])
+    assert any(item["code"] == "boundary-residual" for item in payload["findings"])
+    assert outside.read_text(encoding="utf-8") == "unstaged out-of-boundary dirt\n"
+    assert (tmp_path / "node_modules" / ".cache-stamp").read_text(encoding="utf-8") == "ok"
+
+
+def test_check_candidate_links_supports_safe_relpaths_and_rejects_unsafe(tmp_path, monkeypatch):
+    import gitx
+    from package import staged_product_tree
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside_target = tmp_path / "external_secret"
+    outside_target.mkdir()
+    (outside_target / "secret.txt").write_text("secret\n", encoding="utf-8")
+
+    repo(root)
+    gitignore = root / ".gitignore"
+    gitignore.write_text(
+        gitignore.read_text(encoding="utf-8") + "apps/web/node_modules/\ntools/local.env\n",
+        encoding="utf-8",
+    )
+    git(root, "add", ".gitignore")
+    git(root, "commit", "-qm", "ignore nested links")
+
+    (root / "apps" / "web" / "node_modules" / "dep").mkdir(parents=True)
+    (root / "apps" / "web" / "node_modules" / "dep" / "ok.txt").write_text("ok\n", encoding="utf-8")
+    (root / "tools").mkdir()
+    (root / "tools" / "local.env").write_text("TOKEN=ok\n", encoding="utf-8")
+
+    monkeypatch.setenv(
+        "SPEC_CANDIDATE_LINKS",
+        ",".join(
+            [
+                "",
+                "   ",
+                str(outside_target),
+                f"../{outside_target.name}",
+                "apps/../external_secret",
+                "escape_link",
+                "missing/path",
+                "apps/web/node_modules",
+                "tools/local.env",
+            ]
+        ),
+    )
+
+    cmd = (
+        "test -f apps/web/node_modules/dep/ok.txt && test -f tools/local.env "
+        "&& test ! -e escape_link && test ! -e external_secret && test ! -e outside.txt"
+    )
+    started_package(root, verify=cmd)
+    assert cli(root, "verify", "task-value").returncode == 0
+    (root / "escape_link").symlink_to(outside_target)
+    (root / "outside.txt").write_text("out-of-boundary\n", encoding="utf-8")
+
+    # Direct check of materialized candidate structure and excludes.
+    head = gitx.head(root)
+    tree = staged_product_tree(root, revision=head)
+    with gitx.temporary_index(root) as env:
+        candidate = gitx.materialize_tree(root, env, tree, head)
+        assert (candidate / "apps/web/node_modules").is_symlink()
+        assert (candidate / "tools/local.env").is_symlink()
+        assert not (candidate / "escape_link").exists() and not (candidate / "escape_link").is_symlink()
+        assert not (candidate / "external_secret").exists()
+        excludes = (candidate / ".git/info/exclude").read_text(encoding="utf-8").splitlines()
+        assert "/apps/web/node_modules" in excludes
+        assert "/tools/local.env" in excludes
+
+    result = cli(root, "check")
+
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    payload = json.loads(result.stdout)
+    assert payload["passed"] is True
+    assert payload["verification"] == "passed"
+    assert not any(item["code"] == "tree-changed" for item in payload["findings"])
+    assert (root / ".spec/specs/archive" / SLUG / "completion-summary.md").is_file()

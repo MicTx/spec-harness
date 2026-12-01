@@ -6,12 +6,15 @@ This directory addresses a release question: how to package agent plugin manifes
 
 These are packaging templates for `.maintainer/tools/release/package_agent_plugin.py`. The script reads the manifest templates, renders placeholders, validates fields, and assembles this repository's runtime skill payload into a distributable plugin zip.
 
-Formats follow the Agent Plugins 1.0 and Claude Code plugin manifest specifications:
+Formats follow the Agent Plugins 1.0, Claude Code, Gemini CLI, Codex CLI, Pi, and DeepSeek Harness plugin specifications:
 
-| Template | Target format | Manifest location in output |
+| Template | Target format | Manifest & hooks location in output |
 |---|---|---|
 | `plugin.json.template` | Agent Plugins 1.0 (primary, default) | `plugin.json` at the plugin root |
-| `claude-plugin.json.template` | Claude Code plugin | `.claude-plugin/plugin.json` |
+| `claude-plugin.json.template` + `claude-hooks.json.template` | Claude Code plugin | `.claude-plugin/plugin.json` and `hooks/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop`) |
+| `gemini-extension.json.template` + `gemini-hooks.json.template` | Gemini CLI extension | `gemini-extension.json` and `hooks/hooks.json` (`SessionStart`, `BeforeAgent`, `BeforeTool`, `AfterAgent`) |
+| `codex-plugin.json.template` + `codex-hooks.json.template` | Codex CLI plugin | `.codex-plugin/plugin.json` and `hooks/hooks.json` (`SessionStart`, `PreToolUse`, `Stop`) |
+| `pi-package.json.template` | Pi package | `package.json` (`pi.extensions` and `pi.skills`) |
 | `dsh-package.json.template` + `dsh-cordis.patch.yml.template` + `dsh-index.js.template` | DeepSeek Harness (dsh) bundle | `package.json` (`dsh.bundle.patch`), `cordis.patch.yml`, and `index.js` at the plugin root |
 
 ## Placeholders
@@ -32,8 +35,17 @@ Formats follow the Agent Plugins 1.0 and Claude Code plugin manifest specificati
 # Default: Agent Plugins 1.0 format, producing dist/<name>-<version>-agent-plugins.zip
 python3 .maintainer/tools/release/package_agent_plugin.py
 
-# Claude Code format
+# Claude Code format (bundles .claude-plugin/plugin.json + hooks/hooks.json)
 python3 .maintainer/tools/release/package_agent_plugin.py --format claude-code
+
+# Gemini CLI extension format (bundles gemini-extension.json + hooks/hooks.json)
+python3 .maintainer/tools/release/package_agent_plugin.py --format gemini
+
+# Codex CLI plugin format (bundles .codex-plugin/plugin.json + hooks/hooks.json)
+python3 .maintainer/tools/release/package_agent_plugin.py --format codex
+
+# Pi package format (bundles package.json with pi.extensions and pi.skills)
+python3 .maintainer/tools/release/package_agent_plugin.py --format pi
 
 # dsh bundle format (after extraction: `dsh plugin --profile <name> add ./spec-harness`)
 python3 .maintainer/tools/release/package_agent_plugin.py --format dsh
@@ -57,7 +69,7 @@ python3 .maintainer/tools/release/package_agent_plugin.py --name spec-harness --
         ├── agents/ references/ scripts/ ...
 ```
 
-All plugin formats package the runtime from the source being built. The Claude Code format places its manifest at `.claude-plugin/plugin.json`; it does not add generated slash-command files or a hook manifest. Loading the plugin therefore does not by itself enable Stop continuation. See the [host behavior notes](../docs/loop-continuity.md#host-behavior).
+All six plugin formats package the runtime from the source being built. The `claude-code`, `gemini`, and `codex` formats bundle native `hooks/hooks.json` manifests invoking `skills/spec/hooks/spec-hook.sh` via each host's plugin root variable (`${CLAUDE_PLUGIN_ROOT}`, `${extensionPath}`, `${CODEX_PLUGIN_ROOT}`), while `pi` declares `./skills/spec/hooks/shims/pi.ts` and `./skills/spec` in `package.json`. See the [host behavior notes](../docs/loop-continuity.md#host-behavior).
 
 ## Notes
 

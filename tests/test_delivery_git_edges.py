@@ -76,7 +76,11 @@ def _package(root: Path, slug: str, finish: str) -> Path:
         encoding="utf-8",
     )
     (directory / "tasks.md").write_text(
-        "- [ ] Change value\n  - id: task-value\n  - boundary: app.py\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Change value\n"
+        "  - id: task-value\n"
+        "  - boundary: app.py\n"
+        "  - verify: `test -f app.py`\n"
+        "  - expect: green\n",
         encoding="utf-8",
     )
     return directory

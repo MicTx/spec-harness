@@ -132,9 +132,11 @@ def test_quick_does_not_turn_project_delivery_policy_into_git_authority(tmp_path
 def test_concurrent_quick_names_are_exactly_ignored_and_never_clobbered(tmp_path):
     _main(tmp_path)
     slug = "2026-11-25_quick-first"
-    quick = _ok(cli(tmp_path, "--slug", slug, "quick", "Fix the value", "--path", "app.py", "--verify", "true"))
+    quick = _ok(
+        cli(tmp_path, "--slug", slug, "quick", "Fix the value", "--path", "app.py", "--verify", "test -f app.py")
+    )
     assert quick["slug"] == slug
-    duplicate = cli(tmp_path, "--slug", slug, "quick", "Other goal", "--path", "app.py", "--verify", "true")
+    duplicate = cli(tmp_path, "--slug", slug, "quick", "Other goal", "--path", "app.py", "--verify", "test -f app.py")
     assert duplicate.returncode != 0
     lookalike = tmp_path / ".spec" / "specs" / "2026-11-25_quick-first-extra" / "spec.md"
     lookalike.parent.mkdir(parents=True)
@@ -160,7 +162,7 @@ def test_quick_in_local_mode_skips_redundant_per_slug_exclude_rules(tmp_path):
     _main(tmp_path)
     assert cli(tmp_path, "purge").returncode == 0
     slug = "2026-11-30_quick-local"
-    quick = _ok(cli(tmp_path, "--slug", slug, "quick", "Fix value", "--path", "app.py", "--verify", "true"))
+    quick = _ok(cli(tmp_path, "--slug", slug, "quick", "Fix value", "--path", "app.py", "--verify", "test -f app.py"))
     assert quick["slug"] == slug
     exclude = (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
     assert f"/.spec/specs/{slug}/" not in exclude

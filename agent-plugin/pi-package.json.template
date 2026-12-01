@@ -1,0 +1,17 @@
+{
+  "name": "{{NAME}}",
+  "version": "{{VERSION}}",
+  "description": "{{DESCRIPTION}}",
+  "homepage": "{{HOMEPAGE}}",
+  "repository": "{{REPOSITORY}}",
+  "license": "{{LICENSE}}",
+  "keywords": {{KEYWORDS}},
+  "pi": {
+    "extensions": [
+      "./skills/spec/hooks/shims/pi.ts"
+    ],
+    "skills": [
+      "./skills/spec"
+    ]
+  }
+}

@@ -232,7 +232,7 @@ def test_plan_go_worktree_static_gap_leaves_no_worktree(tmp_path):
     _unbound_package_on_main(tmp_path)
     tasks = tmp_path / ".spec" / "specs" / SLUG / "tasks.md"
     tasks.write_text(
-        "- [ ] Broken\n  - id: task-x\n  - boundary: missing-xyz\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Broken\n  - id: task-x\n  - boundary: missing-xyz\n  - verify: `test -f app.py`\n  - expect: green\n",
         encoding="utf-8",
     )
 
@@ -262,7 +262,7 @@ def test_plan_go_worktree_verify_gap_retries_from_worktree(tmp_path):
     assert not (tmp_path / ".spec" / "specs" / SLUG / "spec.md").exists()
     wt_tasks = worktree / ".spec" / "specs" / SLUG / "tasks.md"
     wt_tasks.write_text(
-        wt_tasks.read_text(encoding="utf-8").replace("`false`", "`true`"),
+        wt_tasks.read_text(encoding="utf-8").replace("`false`", "`test -f app.py`"),
         encoding="utf-8",
     )
     retry = cli(worktree, "--slug", SLUG, "plan-go")
@@ -314,3 +314,47 @@ def test_recheck_delivered_archive_and_emit_concise_decide_diff_purge(tmp_path):
     recheck = cli(tmp_path, "check")
     assert recheck.returncode == 0, recheck.stderr
     assert json.loads(recheck.stdout)["state"] == "delivered"
+
+
+def test_review_gate_context_receipt_and_invalidation_on_edit(tmp_path):
+    repo(tmp_path)
+    pkg = make_package(tmp_path)
+    spec = pkg / "spec.md"
+    spec.write_text(
+        spec.read_text(encoding="utf-8").replace("## Goal\n", "## Goal\n- review: required\n"),
+        encoding="utf-8",
+    )
+    assert cli(tmp_path, "plan-go").returncode == 0
+    (tmp_path / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    assert cli(tmp_path, "verify", "task-value").returncode == 0
+
+    blocked = cli(tmp_path, "check", "--check-only")
+    assert blocked.returncode == 1
+    payload = json.loads(blocked.stdout)
+    assert any(item["code"] == "review-required" and item["action"] == "run-review" for item in payload["findings"])
+    assert "spec.py review --context" in payload["next"]["next"]
+
+    ctx = json.loads(cli(tmp_path, "review", "--context").stdout)
+    assert ctx["slug"] == SLUG and ctx["changed_files"] == ["app.py"]
+    assert "VALUE = 1" in ctx["diff"] and ctx["diff_stat"] and ctx["criteria"]
+
+    failed_rev = cli(tmp_path, "review", "--fail", "--by", "reviewer-1", "needs fix")
+    assert failed_rev.returncode == 0
+    assert cli(tmp_path, "check").returncode == 1
+
+    passed_rev = cli(tmp_path, "review", "--pass", "--by", "reviewer-1", "looks good")
+    assert passed_rev.returncode == 0
+    assert json.loads(passed_rev.stdout)["product_tree"] == ctx["product_tree"]
+    assert cli(tmp_path, "check", "--check-only").returncode == 0
+
+    # Editing an owned file changes candidate product_tree and invalidates the review receipt.
+    (tmp_path / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    stale = cli(tmp_path, "check")
+    assert stale.returncode == 1
+    assert any(item["code"] == "review-required" for item in json.loads(stale.stdout)["findings"])
+
+    ctx2 = json.loads(cli(tmp_path, "review", "--context").stdout)
+    assert ctx2["product_tree"] != ctx["product_tree"]
+    assert "VALUE = 2" in ctx2["diff"]
+    assert cli(tmp_path, "review", "--pass", "--by", "reviewer-1", "re-reviewed").returncode == 0
+    assert cli(tmp_path, "check").returncode == 0

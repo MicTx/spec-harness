@@ -52,7 +52,11 @@ def _package(root: Path, slug: str, finish: str = "commit") -> Path:
         encoding="utf-8",
     )
     (directory / "tasks.md").write_text(
-        "- [ ] Change value\n  - id: task-value\n  - boundary: app.py\n  - verify: `true`\n  - expect: green\n",
+        "- [ ] Change value\n"
+        "  - id: task-value\n"
+        "  - boundary: app.py\n"
+        "  - verify: `test -f app.py`\n"
+        "  - expect: green\n",
         encoding="utf-8",
     )
     return directory
@@ -128,3 +132,42 @@ def test_done_rejects_dirty_primary_worktree(tmp_path):
     assert "target worktree is not clean" in result.stderr
     assert (worktree / ".spec" / "specs" / SLUG / "spec.md").is_file()
     assert not (worktree / ".spec" / "specs" / "archive" / SLUG).exists()
+
+
+def test_external_linked_worktree_non_protected_binds_in_place(tmp_path):
+    _repo_on_main(tmp_path)
+    ext_wt = tmp_path.parent / f"{tmp_path.name}-ext-feat"
+    git(tmp_path, "worktree", "add", str(ext_wt), "-b", "feat/external")
+    pkg = _package(ext_wt, SLUG)
+
+    result = cli(ext_wt, "--slug", SLUG, "plan-go")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["branch"] == "feat/external"
+    assert "worktree" not in payload
+    assert not (ext_wt / ".spec" / "worktrees").exists()
+    assert not (tmp_path / ".spec" / "worktrees").exists()
+    assert "- branch: `feat/external`" in (pkg / "spec.md").read_text(encoding="utf-8")
+    assert cli(ext_wt, "verify", "task-value").returncode == 0
+    assert cli(ext_wt, "done").returncode == 0
+
+
+def test_external_linked_worktree_protected_places_worktree_under_primary(tmp_path):
+    _repo_on_main(tmp_path)
+    git(tmp_path, "checkout", "-b", "topic/primary")
+    ext_wt = tmp_path.parent / f"{tmp_path.name}-ext-release"
+    git(tmp_path, "worktree", "add", str(ext_wt), "main")
+    _package(ext_wt, SLUG)
+
+    result = cli(ext_wt, "--slug", SLUG, "plan-go")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    expected = tmp_path.resolve() / ".spec" / "worktrees" / SLUG
+    assert Path(payload["worktree"]).resolve() == expected
+    assert not (ext_wt / ".spec" / "worktrees").exists()
+    assert not (ext_wt / ".spec" / "specs" / SLUG).exists()
+    assert (expected / ".spec" / "specs" / SLUG / "spec.md").is_file()
+    assert _git_out(expected, "branch", "--show-current") == f"spec/{SLUG}"
+    assert cli(expected, "verify", "task-value").returncode == 0

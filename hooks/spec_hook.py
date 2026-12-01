@@ -144,8 +144,8 @@ def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
     seen_files: set[Path] = set()
     candidates = [
         child / "runs.jsonl",
-        spec_root / ".spec" / "evidence" / "archive" / child.name / "runs.jsonl",
-        _primary_root(spec_root) / ".spec" / "evidence" / "archive" / child.name / "runs.jsonl",
+        spec_root / ".spec" / "specs" / "archive" / child.name / "runs.jsonl",
+        _primary_root(spec_root) / ".spec" / "specs" / "archive" / child.name / "runs.jsonl",
     ]
     for path in candidates:
         resolved = path.resolve()
@@ -162,7 +162,7 @@ def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
         except (OSError, ValueError):
             continue
     for row in rows:
-        if row.get("kind") == "park-decision" and row.get("target") == "P0" and row.get("resolution") == "local-commit":
+        if row.get("kind") == "park-decision" and row.get("id") == "P0" and row.get("choice") == "local-commit":
             finish = "commit"
     if finish not in {"merge", "push"}:
         return False
@@ -184,21 +184,36 @@ def _binding_slugs(spec_root: Path) -> tuple[bool, bool]:
     try:
         children = list(specs.iterdir())
     except OSError:
-        return False, False
+        children = []
     for child in children:
         if child.name == "archive" or not child.is_dir():
             continue
         if _spec_branch(child / "spec.md", active=True) == branch:
             active = True
             break
-    archive = specs / "archive"
-    try:
-        archived_children = list(archive.iterdir())
-    except OSError:
-        archived_children = []
-    for child in archived_children:
-        if child.is_dir() and _spec_branch(child / "spec.md") == branch and _archived_pending_handoff(spec_root, child):
-            archived = True
+    archives = [specs / "archive", _primary_root(spec_root) / ".spec" / "specs" / "archive"]
+    seen_archives: set[Path] = set()
+    for archive in archives:
+        try:
+            resolved_archive = archive.resolve()
+        except OSError:
+            continue
+        if resolved_archive in seen_archives:
+            continue
+        seen_archives.add(resolved_archive)
+        try:
+            archived_children = list(archive.iterdir())
+        except OSError:
+            continue
+        for child in archived_children:
+            if (
+                child.is_dir()
+                and _spec_branch(child / "spec.md") == branch
+                and _archived_pending_handoff(spec_root, child)
+            ):
+                archived = True
+                break
+        if archived:
             break
     return active, archived
 
@@ -584,9 +599,9 @@ def _gate_blockers(row: dict) -> frozenset[tuple[str, str]]:
     )
 
 
-def _gate_diagnostics(row: dict) -> frozenset[str]:
+def _gate_diagnostics(row: dict) -> frozenset[tuple[str, str]]:
     return frozenset(
-        str(item["signature"])
+        (str(item.get("subject", "")), str(item.get("signature", "")))
         for item in row.get("findings", [])
         if isinstance(item, dict) and item.get("code") == "verify-failed" and item.get("signature")
     )
@@ -601,11 +616,10 @@ def _new_gate_evidence(current: dict, past: list[dict]) -> bool:
     ]
     if not similar:
         return True
-    tree = current.get("product_tree")
-    diagnostics = _gate_diagnostics(current)
-    return bool(tree and diagnostics) and not any(
-        row.get("product_tree") == tree or _gate_diagnostics(row) == diagnostics for row in similar
-    )
+    tree, diags = current.get("product_tree"), _gate_diagnostics(current)
+    if not tree or any(row.get("product_tree") == tree for row in similar):
+        return False
+    return bool(diags) and not any(_gate_diagnostics(row) == diags for row in similar)
 
 
 def _new_execution_evidence(current: dict, prior: list[dict]) -> bool:
@@ -623,14 +637,13 @@ def _new_execution_evidence(current: dict, prior: list[dict]) -> bool:
         if row.get("kind") == "unblock" and row.get("task") == task_id:
             prior = prior[idx + 1 :]
             break
-    fields = ("tree_fp", "sig")
-    if not all(current.get(field) for field in fields):
+    if not current.get("tree_fp") or not current.get("sig"):
         return False
     return not any(
         row.get("kind", "run") == "run"
         and row.get("exit") not in (None, 0)
         and (row.get("task"), row.get("cmd")) == (current.get("task"), current.get("cmd"))
-        and any(row.get(field) == current[field] for field in fields)
+        and row.get("tree_fp") == current["tree_fp"]
         for row in prior
     )
 
@@ -693,6 +706,13 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
     if index is None or brief["state"] == "plan":
         return Action()
     action = _settle(route, root, slug, brief, rows[index], rows[:index], after_rows=rows[index + 1 :])
+    if action.block and brief.get("reset_recommended"):
+        action = Action(
+            context=(
+                f"Context reset recommended ({slug}): sustained session churn; "
+                "start a fresh session and run `spec.py next`."
+            )
+        )
     _write_state(
         memory, directory, {"stop_evidence": len(rows), "stop_session": _session_id(event) if action.block else None}
     )

@@ -16,6 +16,22 @@ GIT_ENV_PREFIXES = ("GIT_CONFIG_", "GIT_OBJECT_DIRECTORY")
 GIT_ENV_EXACT = frozenset({"GIT_INDEX_FILE", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "SSH_ASKPASS", "GIT_SSH_COMMAND"})
 GIT_TRANSPORT = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "SSH_ASKPASS", "GIT_ASKPASS", "GIT_SSH_VARIANT"})
 LEGACY_GIT_HOOK_MARKER = b"SPEC_CHECK_ALL_SCRIPT"
+CANDIDATE_TOOLCHAIN_DIRS = (
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    ".tox",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    "vendor",
+    "Pods",
+    "build",
+    "dist",
+)
 
 
 def clean_env(*, index_file: Path | None = None, remote: bool = False) -> dict[str, str]:
@@ -75,6 +91,69 @@ def temporary_index(root: Path, *, index_file: Path | None = None, revision: str
         yield env
 
 
+def _append_excludes(dst: Path, excludes: list[str]) -> None:
+    if not excludes:
+        return
+    exclude_file = dst / ".git" / "info" / "exclude"
+    exclude_file.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude_file.read_text(encoding="utf-8") if exclude_file.exists() else ""
+    prefix = "\n" if existing and not existing.endswith("\n") else ""
+    exclude_file.write_text(existing + prefix + "\n".join(excludes) + "\n", encoding="utf-8")
+
+
+def _safe_candidate_link(
+    src: Path, src_root: Path, dst: Path, dst_root: Path, raw: str
+) -> tuple[Path, Path, str] | None:
+    text = raw.strip()
+    if not text:
+        return None
+    rel = Path(text)
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.as_posix() == "." or rel.parts[0] == ".git":
+        return None
+    src_entry = src / rel
+    if not src_entry.exists():
+        return None
+    resolved = src_entry.resolve()
+    if not resolved.is_relative_to(src_root) or resolved == src_root:
+        return None
+    dst_entry = dst / rel
+    if dst_entry.exists() or dst_entry.is_symlink():
+        return None
+    cur = dst
+    for part in rel.parts[:-1]:
+        cur = cur / part
+        if (cur.is_symlink() or cur.exists()) and (not cur.is_dir() or not cur.resolve().is_relative_to(dst_root)):
+            return None
+    return dst_entry, resolved, f"/{rel.as_posix()}"
+
+
+def _link_candidate_toolchains(src: Path, dst: Path) -> None:
+    """Symlink gitignored toolchain dirs and validated SPEC_CANDIDATE_LINKS into the candidate checkout."""
+    excludes: list[str] = []
+    for name in CANDIDATE_TOOLCHAIN_DIRS:
+        src_entry, dst_entry = src / name, dst / name
+        if (
+            src_entry.is_dir()
+            and not dst_entry.exists()
+            and not dst_entry.is_symlink()
+            and git(src, "check-ignore", "-q", "--", name, check=False).returncode == 0
+        ):
+            dst_entry.symlink_to(src_entry.resolve())
+            excludes.append(f"/{name}")
+
+    src_root, dst_root = src.resolve(), dst.resolve()
+    for raw in os.environ.get("SPEC_CANDIDATE_LINKS", "").split(","):
+        link = _safe_candidate_link(src, src_root, dst, dst_root, raw)
+        if link is None:
+            continue
+        dst_entry, resolved, pattern = link
+        dst_entry.parent.mkdir(parents=True, exist_ok=True)
+        dst_entry.symlink_to(resolved)
+        excludes.append(pattern)
+
+    _append_excludes(dst, excludes)
+
+
 def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
     """A private checkout for verifies that must not see unowned working files."""
     checkout = Path(env["GIT_INDEX_FILE"]).parent / "candidate"
@@ -99,6 +178,7 @@ def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
 
     populate(root, checkout, tree, commit, (env["GIT_OBJECT_DIRECTORY"],))
     (checkout / ".spec").mkdir(exist_ok=True)
+    _link_candidate_toolchains(root, checkout)
     return checkout
 
 
