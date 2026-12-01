@@ -91,12 +91,17 @@ def test_doctor_flags_and_repairs_retired_event_and_broken_shim(tmp_path):
 
 def test_doctor_detect_hosts_limits_default_scope_to_present_hosts(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: None)
-    # Empty home falls back to all 12 hook-capable hosts.
-    assert len(doctor.detect_hosts(home=tmp_path)) == 12
+    runner_xdg = tmp_path / "runner-xdg"
+    (runner_xdg / "opencode").mkdir(parents=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(runner_xdg))
+    isolated_home = tmp_path / "isolated-home"
+    isolated_home.mkdir()
+    # Explicit home must ignore ambient XDG_CONFIG_HOME and fall back to all 12 hook-capable hosts.
+    assert len(doctor.detect_hosts(home=isolated_home)) == 12
 
     # Once codex dir exists, only codex is detected by default.
-    (tmp_path / ".codex").mkdir()
-    assert doctor.detect_hosts(home=tmp_path) == ["codex"]
+    (isolated_home / ".codex").mkdir()
+    assert doctor.detect_hosts(home=isolated_home) == ["codex"]
 
 
 def test_doctor_hygiene_audits_and_safely_fixes_repo_leftovers(tmp_path):

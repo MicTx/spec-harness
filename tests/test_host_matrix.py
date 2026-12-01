@@ -286,3 +286,15 @@ def test_hermes_shim_returns_empty_dict_when_launcher_missing(tmp_path):
     spec.loader.exec_module(module)
     assert module.pre_llm_call({"cwd": str(tmp_path)}) == {}
     assert module.pre_tool_call({"cwd": str(tmp_path), "command": "ls"}) == {}
+
+
+def test_explicit_home_ignores_ambient_xdg_config_home(tmp_path, monkeypatch):
+    runner_xdg = tmp_path / "runner-xdg"
+    runner_xdg.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(runner_xdg))
+    isolated_home = tmp_path / "isolated-home"
+    isolated_home.mkdir()
+    shim = install_session_hooks("opencode", home=isolated_home)
+    assert shim == isolated_home / ".config" / "opencode" / "plugins" / "spec.ts"
+    assert shim.is_file()
+    assert not (runner_xdg / "opencode").exists()

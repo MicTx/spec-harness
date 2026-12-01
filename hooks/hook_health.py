@@ -16,6 +16,7 @@ from adapters import (
     SPEC_LAUNCHER_NAMES,
     capabilities,
     config_path,
+    env_root,
     extract_launcher_path,
     is_spec_hook_command,
     stable_launcher_dir,
@@ -248,15 +249,15 @@ def merge_hook_config(host: str, existing: dict, rendered: dict, config_target: 
 
 
 def _host_root_dir(host: str, home: Path | None) -> Path:
-    base = home if home is not None else Path(os.environ.get("HOME", "~")).expanduser()
     if host == "pi":
-        return Path(os.environ.get("PI_DIR", base / ".pi")).expanduser() / "agent"
+        return env_root("PI_DIR", home, ".pi") / "agent"
     if host == "opencode":
-        return Path(os.environ.get("XDG_CONFIG_HOME", base / ".config")).expanduser() / "opencode"
+        return env_root("XDG_CONFIG_HOME", home, ".config") / "opencode"
     if host == "hermes":
-        return Path(os.environ.get("HERMES_HOME", base / ".hermes")).expanduser()
+        return env_root("HERMES_HOME", home, ".hermes")
     if host == "dsh":
-        return Path(os.environ.get("DSH_HOME", base / ".dsh")).expanduser()
+        return env_root("DSH_HOME", home, ".dsh")
+    base = home if home is not None else Path(os.environ.get("HOME", "~")).expanduser()
     if host == "devin":
         return base / ".config" / "devin"
     return base / f".{host}"
@@ -306,18 +307,18 @@ def _resolve_runtime_for(launcher: Path, home: Path | None) -> Path | None:
         return Path(runtime_root) / "hooks" / "spec_hook.py"
     base = home if home is not None else Path(os.environ.get("HOME", "~")).expanduser()
     candidates = [
-        Path(os.environ.get("MAGPIE_LIBRARY_SKILLS_DIR", base / ".config" / "magpie" / "library" / "skills")) / "spec",
+        env_root("MAGPIE_LIBRARY_SKILLS_DIR", home, ".config", "magpie", "library", "skills") / "spec",
         base / ".agents" / "skills" / "spec",
         base / ".claude" / "skills" / "spec",
         base / ".codex" / "skills" / "spec",
         base / ".cursor" / "skills" / "spec",
         base / ".gemini" / "skills" / "spec",
-        Path(os.environ.get("XDG_CONFIG_HOME", base / ".config")).expanduser() / "opencode" / "skills" / "spec",
-        Path(os.environ.get("PI_DIR", base / ".pi")).expanduser() / "agent" / "skills" / "spec",
+        env_root("XDG_CONFIG_HOME", home, ".config") / "opencode" / "skills" / "spec",
+        env_root("PI_DIR", home, ".pi") / "agent" / "skills" / "spec",
         base / ".openclaw" / "skills" / "spec",
-        Path(os.environ.get("HERMES_HOME", base / ".hermes")).expanduser() / "skills" / "spec",
+        env_root("HERMES_HOME", home, ".hermes") / "skills" / "spec",
         base / ".zcode" / "skills" / "spec",
-        Path(os.environ.get("DSH_HOME", base / ".dsh")).expanduser() / "skills" / "spec",
+        env_root("DSH_HOME", home, ".dsh") / "skills" / "spec",
         base / ".config" / "devin" / "skills" / "spec",
         base / ".grok" / "skills" / "spec",
     ]

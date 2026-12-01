@@ -4,6 +4,12 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.2.1] - 2026-12-01
+
+### Fixed
+
+- **Explicit `home` isolation for host detection and hook config paths**: `config_path`, `detect_hosts`, and runtime discovery in `hooks/adapters.py` and `hooks/hook_health.py` now respect explicit `home` overrides instead of reading ambient `XDG_CONFIG_HOME`, `PI_DIR`, `HERMES_HOME`, `DSH_HOME`, or `MAGPIE_LIBRARY_SKILLS_DIR`, fixing `opencode` isolation failures on Linux and CI runners where `XDG_CONFIG_HOME` is set.
+
 ## [3.2.0] - 2026-12-01
 
 ### Added

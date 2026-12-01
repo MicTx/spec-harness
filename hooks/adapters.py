@@ -123,19 +123,20 @@ def _home(home: Path | None) -> Path:
     return home if home is not None else Path(os.environ.get("HOME", "~")).expanduser()
 
 
+def env_root(var: str, home: Path | None, *parts: str) -> Path:
+    default = _home(home).joinpath(*parts)
+    return default if home is not None else Path(os.environ.get(var, default)).expanduser()
+
+
 def config_path(host: str, home: Path | None = None) -> Path:
     if host == "pi":
-        root = Path(os.environ.get("PI_DIR", _home(home) / ".pi")).expanduser()
-        return root / "agent" / "extensions" / "spec.ts"
+        return env_root("PI_DIR", home, ".pi") / "agent" / "extensions" / "spec.ts"
     if host == "opencode":
-        root = Path(os.environ.get("XDG_CONFIG_HOME", _home(home) / ".config")).expanduser()
-        return root / "opencode" / "plugins" / "spec.ts"
+        return env_root("XDG_CONFIG_HOME", home, ".config") / "opencode" / "plugins" / "spec.ts"
     if host == "hermes":
-        root = Path(os.environ.get("HERMES_HOME", _home(home) / ".hermes")).expanduser()
-        return root / "plugins" / "spec" / "__init__.py"
+        return env_root("HERMES_HOME", home, ".hermes") / "plugins" / "spec" / "__init__.py"
     if host == "dsh":
-        root = Path(os.environ.get("DSH_HOME", _home(home) / ".dsh")).expanduser()
-        return root / "hooks.json"
+        return env_root("DSH_HOME", home, ".dsh") / "hooks.json"
     value = str(HOSTS[host]["config"])
     if value.startswith("~/"):
         return _home(home) / value[2:]
