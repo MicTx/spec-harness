@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from package import latest_runs, now, runs
+from package import atomic_write_text, latest_runs, now, runs
 
 PENDING_LIMIT = 5
 PENDING_CLUE_MAX = 160
@@ -74,7 +74,7 @@ def snapshot_write(package: Path, event: dict, brief: dict) -> None:
         "pending": pending,
         "pending_task": anchor,
     }
-    (package / "state.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(package / "state.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def snapshot_pending(package: Path, task: dict | None) -> list[str]:
@@ -158,5 +158,5 @@ def prompt_fresh(package: Path, session: str, token: str) -> bool:
         if state.get("last_prompt_progress") == token:
             return False
         state["last_prompt_progress"] = token
-    (package / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(package / "state.json", json.dumps(state, ensure_ascii=False, indent=2) + "\n")
     return True

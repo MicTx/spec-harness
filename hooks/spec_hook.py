@@ -38,12 +38,7 @@ class Action:
 
 
 def _spec_root(event: dict) -> Path | None:
-    """Return the nearest repository root that contains `.spec`, else None.
-
-    The walk stops at the first directory holding `.git` (directory or gitfile,
-    so linked worktrees count). A nested repository without `.spec` ends the
-    search: a submodule inside a Spec repository is not a Spec repository.
-    """
+    """Return the nearest Git root holding `.spec` (stopping at any `.git` boundary)."""
     try:
         current = Path(event.get("cwd") or Path.cwd()).resolve()
     except OSError:
@@ -81,8 +76,8 @@ def _git_dir(root: Path) -> Path | None:
         if marker.is_file():
             for line in marker.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("gitdir:"):
-                    target = Path(line.split(":", 1)[1].strip())
-                    return target if target.is_absolute() else (root / target).resolve()
+                    t = Path(line.split(":", 1)[1].strip())
+                    return t if t.is_absolute() else (root / t).resolve()
     except OSError:
         return None
     return None
@@ -90,39 +85,35 @@ def _git_dir(root: Path) -> Path | None:
 
 def _head_branch(root: Path) -> str:
     """Return the checked-out branch name without spawning git."""
-    git_dir = _git_dir(root)
-    if git_dir is None:
+    if (git_dir := _git_dir(root)) is None:
         return ""
     try:
         head = git_dir.joinpath("HEAD").read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return ""
-    if head.startswith("ref: refs/heads/"):
-        return head.split("ref: refs/heads/", 1)[1].strip()
-    return ""
+    return head.split("ref: refs/heads/", 1)[1].strip() if head.startswith("ref: refs/heads/") else ""
 
 
 def _spec_branch(spec_path: Path, *, active: bool = False) -> str:
     try:
         text = spec_path.read_text(encoding="utf-8", errors="replace")
-        match = re.search(r"^- branch:\s*`?([^\s`;]+)`?", text, re.MULTILINE)
     except OSError:
         return ""
-    if not match:
+    if not (match := re.search(r"^- branch:\s*`?([^\s`;]+)`?", text, re.MULTILINE)):
         return ""
     branch = match.group(1)
     if re.search(r"(?m)^- kind: quick\s*$", text):
         return branch if active else ""
-    if branch in {"main", "master", "develop"} or branch.startswith("release/"):
-        return ""
-    return branch
+    return "" if (branch in {"main", "master", "develop"} or branch.startswith("release/")) else branch
 
 
 def _primary_root(spec_root: Path) -> Path:
-    git_dir = _git_dir(spec_root)
-    if git_dir and git_dir.parent.name == "worktrees" and git_dir.parent.parent.name == ".git":
-        return git_dir.parent.parent.parent
-    return spec_root
+    gd = _git_dir(spec_root)
+    return (
+        gd.parent.parent.parent
+        if gd and gd.parent.name == "worktrees" and gd.parent.parent.name == ".git"
+        else spec_root
+    )
 
 
 def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
@@ -131,97 +122,67 @@ def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
     except OSError:
         return False
     match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", spec_text, re.MULTILINE)
-    if not match:
-        charter_path = _primary_root(spec_root) / ".spec" / "charter.md"
-        if charter_path.is_file():
-            try:
-                c_text = charter_path.read_text(encoding="utf-8", errors="replace")
-                match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", c_text, re.MULTILINE)
-            except OSError:
-                match = None
+    if not match and (charter_path := _primary_root(spec_root) / ".spec" / "charter.md").is_file():
+        try:
+            match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", charter_path.read_text("utf-8", "replace"), re.M)
+        except OSError:
+            match = None
     finish = match.group(1).strip() if match else "commit"
-    rows: list[dict] = []
-    seen_files: set[Path] = set()
-    candidates = [
-        child / "runs.jsonl",
-        spec_root / ".spec" / "specs" / "archive" / child.name / "runs.jsonl",
-        _primary_root(spec_root) / ".spec" / "specs" / "archive" / child.name / "runs.jsonl",
-    ]
-    for path in candidates:
+    rows, seen_files = [], set()
+    p_arc = _primary_root(spec_root) / ".spec/specs/archive" / child.name / "runs.jsonl"
+    for path in (child / "runs.jsonl", spec_root / ".spec/specs/archive" / child.name / "runs.jsonl", p_arc):
         resolved = path.resolve()
         if resolved in seen_files or not path.is_file():
             continue
         seen_files.add(resolved)
         try:
             for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                if isinstance(row, dict):
+                if line.strip() and isinstance(row := json.loads(line), dict):
                     rows.append(row)
         except (OSError, ValueError):
             continue
-    for row in rows:
-        if row.get("kind") == "park-decision" and row.get("id") == "P0" and row.get("choice") == "local-commit":
-            finish = "commit"
-    if finish not in {"merge", "push"}:
-        return False
-    return not any(row.get("kind") == "handoff" and row.get("finish") == finish for row in rows)
+    if any(
+        r.get("kind") == "park-decision" and r.get("id") == "P0" and r.get("choice") == "local-commit" for r in rows
+    ):
+        finish = "commit"
+    return finish in {"merge", "push"} and not any(
+        r.get("kind") == "handoff" and r.get("finish") == finish for r in rows
+    )
 
 
 def _binding_slugs(spec_root: Path) -> tuple[bool, bool]:
-    """Return (active_bound, archived_bound) for the checked-out branch.
-
-    Filesystem-only mirror of package.resolve_slug/resolve_archived_slug for
-    the pre_tool gate: read HEAD once and match ``- branch:`` lines instead of
-    spawning ``git branch --show-current``.
-    """
-    branch = _head_branch(spec_root)
-    if not branch:
+    """Return (active_bound, archived_bound) for the checked-out branch."""
+    if not (branch := _head_branch(spec_root)):
         return False, False
     specs = spec_root / ".spec" / "specs"
-    active = archived = False
     try:
         children = list(specs.iterdir())
     except OSError:
         children = []
-    for child in children:
-        if child.name == "archive" or not child.is_dir():
-            continue
-        if _spec_branch(child / "spec.md", active=True) == branch:
-            active = True
-            break
-    archives = [specs / "archive", _primary_root(spec_root) / ".spec" / "specs" / "archive"]
-    seen_archives: set[Path] = set()
-    for archive in archives:
+    active = any(
+        c.name != "archive" and c.is_dir() and _spec_branch(c / "spec.md", active=True) == branch for c in children
+    )
+    seen_archives = set()
+    for archive in (specs / "archive", _primary_root(spec_root) / ".spec/specs/archive"):
         try:
-            resolved_archive = archive.resolve()
-        except OSError:
-            continue
-        if resolved_archive in seen_archives:
-            continue
-        seen_archives.add(resolved_archive)
-        try:
+            if (resolved := archive.resolve()) in seen_archives:
+                continue
+            seen_archives.add(resolved)
             archived_children = list(archive.iterdir())
         except OSError:
             continue
-        for child in archived_children:
-            if (
-                child.is_dir()
-                and _spec_branch(child / "spec.md") == branch
-                and _archived_pending_handoff(spec_root, child)
-            ):
-                archived = True
-                break
-        if archived:
-            break
-    return active, archived
+        if any(
+            c.is_dir() and _spec_branch(c / "spec.md") == branch and _archived_pending_handoff(spec_root, c)
+            for c in archived_children
+        ):
+            return active, True
+    return active, False
 
 
 def _write_state(memory, package_dir: Path, values: dict) -> None:
     state = memory.snapshot_read(package_dir)
     state.update(values)
-    (package_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
+    memory.atomic_write_text(package_dir / "state.json", json.dumps(state, ensure_ascii=False) + "\n")
 
 
 _HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_-]*))")
@@ -229,75 +190,62 @@ _HOOK_GIT_ACTIONS = frozenset({"commit", "push", "merge", "am", "cherry-pick", "
 _BYPASS_VALUE_OPTS = frozenset(
     {"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--author", "--date", "--fixup", "--squash", "--template"}
 )
-_BYPASS_SHORT_VALUE_CHARS = frozenset({"m", "F", "C", "c", "t"})
 
 
 def _strip_heredocs(command: str) -> str:
-    if "<<" not in command:
+    if "<<" not in command or len(lines := command.splitlines()) < 2:
         return command
-    lines = command.splitlines()
-    if len(lines) < 2:
-        return command
-    kept: list[str] = []
-    pending: list[tuple[str, bool]] = []
+    kept, pending = [], []
     for index, line in enumerate(lines):
         if pending:
             delim, strip_tabs = pending[0]
-            candidate = line.lstrip("\t") if strip_tabs else line
-            if candidate == delim:
+            if (line.lstrip("\t") if strip_tabs else line) == delim:
                 pending.pop(0)
             continue
         kept.append(line)
-        for match in _HEREDOC_RE.finditer(line):
-            delim = match.group(2) or match.group(3) or match.group(4) or ""
-            strip_tabs = bool(match.group(1))
-            if delim and any((rest.lstrip("\t") if strip_tabs else rest) == delim for rest in lines[index + 1 :]):
+        for m in _HEREDOC_RE.finditer(line):
+            delim, strip_tabs = m.group(2) or m.group(3) or m.group(4) or "", bool(m.group(1))
+            if delim and any((r.lstrip("\t") if strip_tabs else r) == delim for r in lines[index + 1 :]):
                 pending.append((delim, strip_tabs))
     return "\n".join(kept)
 
 
 def _shell_segments(command: str, *, keep_parens: bool = False) -> list[list[str]]:
     lexer = shlex.shlex(_strip_heredocs(command), posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace_split = True
-    lexer.whitespace = " \t\r"
-    tokens = list(lexer)
+    lexer.whitespace_split, lexer.whitespace = True, " \t\r"
     segments: list[list[str]] = [[]]
-    for token in tokens:
+    for token in lexer:
         if token and all(char in ";&|()\n" for char in token):
             if segments[-1]:
                 segments.append([])
             if keep_parens:
-                for ch in token:
-                    if ch in "()":
-                        segments.append([ch])
+                segments.extend([ch] for ch in token if ch in "()")
                 if segments[-1]:
                     segments.append([])
-            continue
-        segments[-1].append(token)
+        else:
+            segments[-1].append(token)
     return [segment for segment in segments if segment]
+
+
+_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 
 
 def _strip_wrappers(tokens: list[str]) -> list[str]:
     index = 0
     while index < len(tokens):
         token = os.path.basename(tokens[index])
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
+        if _ENV_ASSIGN_RE.fullmatch(token):
             index += 1
-            continue
-        if token == "env":
+        elif token == "env":
             index += 1
-            while index < len(tokens):
-                if tokens[index].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[index]):
-                    index += 1
-                else:
-                    break
-            continue
-        if token in WRAPPERS:
+            while index < len(tokens) and (tokens[index].startswith("-") or _ENV_ASSIGN_RE.fullmatch(tokens[index])):
+                index += 1
+        elif token in WRAPPERS:
             index += 1
             while index < len(tokens) and tokens[index].startswith("-"):
                 index += 1
-            continue
-        break
+        else:
+            break
     return tokens[index:]
 
 
@@ -363,42 +311,28 @@ def _is_external_git(args: list[str], cur_dir: Path | None, spec_root: Path | No
     spec_git_resolved = spec_git.resolve() if spec_git else None
     action_idx = _git_action_index(args)
     global_args = args[:action_idx] if action_idx >= 0 else args
-    work_dir = cur_dir
-    git_dir_arg: str | None = None
-    index = 0
+    work_dir, git_dir_arg, index = cur_dir, None, 0
     while index < len(global_args):
         token = global_args[index]
         if token == "-C" and index + 1 < len(global_args):
-            work_dir = _resolve_dir(work_dir, global_args[index + 1])
-            if work_dir is None:
+            if (work_dir := _resolve_dir(work_dir, global_args[index + 1])) is None:
                 return False
             index += 2
-            continue
-        if token.startswith("-C") and len(token) > 2:
-            work_dir = _resolve_dir(work_dir, token[2:])
-            if work_dir is None:
+        elif token.startswith("-C") and len(token) > 2:
+            if (work_dir := _resolve_dir(work_dir, token[2:])) is None:
                 return False
             index += 1
-            continue
-        if token == "--git-dir" and index + 1 < len(global_args):
-            git_dir_arg = global_args[index + 1]
+        elif token == "--git-dir" and index + 1 < len(global_args):
+            git_dir_arg, index = global_args[index + 1], index + 2
+        elif token.startswith("--git-dir="):
+            git_dir_arg, index = token.split("=", 1)[1], index + 1
+        elif token in {"-c", "--work-tree", "--namespace", "--exec-path", "--config-env"}:
             index += 2
-            continue
-        if token.startswith("--git-dir="):
-            git_dir_arg = token.split("=", 1)[1]
+        else:
             index += 1
-            continue
-        if token in {"-c", "--work-tree", "--namespace", "--exec-path", "--config-env"}:
-            index += 2
-            continue
-        index += 1
     if git_dir_arg:
-        resolved_gd = _resolve_dir(work_dir or spec_resolved, git_dir_arg)
-        if (
-            resolved_gd is not None
-            and resolved_gd != spec_git_resolved
-            and spec_resolved not in (resolved_gd, *resolved_gd.parents)
-        ):
+        gd = _resolve_dir(work_dir or spec_resolved, git_dir_arg)
+        if gd is not None and gd != spec_git_resolved and spec_resolved not in (gd, *gd.parents):
             return True
     if work_dir is not None and work_dir.is_dir():
         nearest = _nearest_git_root(work_dir)
@@ -463,39 +397,36 @@ def _git_bypass_reason(invocations: list[tuple[str, list[str]]]) -> str:
                 if global_args[gi + 1].lower().startswith("core.hookspath="):
                     return "Spec never permits overriding Git hooks."
                 gi += 2
-                continue
-            if tok.startswith("-c") and len(tok) > 2 and tok[2:].lower().startswith("core.hookspath="):
+            elif tok.startswith("-c") and len(tok) > 2 and tok[2:].lower().startswith("core.hookspath="):
                 return "Spec never permits overriding Git hooks."
-            if tok in {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}:
+            elif tok in {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}:
                 gi += 2
-                continue
-            gi += 1
+            else:
+                gi += 1
         if action not in _HOOK_GIT_ACTIONS or action_idx < 0:
             continue
-        rest = args[action_idx + 1 :]
-        i = 0
+        rest, i = args[action_idx + 1 :], 0
         while i < len(rest):
             token = rest[i]
             if token == "--":
                 break
             if token in _BYPASS_VALUE_OPTS:
                 i += 2
-                continue
-            if any(token.startswith(opt + "=") for opt in _BYPASS_VALUE_OPTS if opt.startswith("--")):
+            elif token.startswith("--") and token.split("=", 1)[0] in _BYPASS_VALUE_OPTS:
                 i += 1
-                continue
-            if token == "--no-verify" or token.startswith("--no-verify="):
+            elif token == "--no-verify" or token.startswith("--no-verify="):
                 return "Spec never permits Git --no-verify."
-            if token.startswith("-") and not token.startswith("--"):
+            elif token.startswith("-") and not token.startswith("--"):
                 for pos in range(1, len(token)):
                     ch = token[pos]
-                    if ch in _BYPASS_SHORT_VALUE_CHARS:
-                        if pos + 1 == len(token):
-                            i += 1
+                    if ch in "mFCct":
+                        i += int(pos + 1 == len(token))
                         break
                     if ch == "n" and action == "commit":
                         return "Spec never permits Git commit -n/--no-verify."
-            i += 1
+                i += 1
+            else:
+                i += 1
     return ""
 
 
@@ -513,25 +444,22 @@ def _git_destructive_reason(invocations: list[tuple[str, list[str]]]) -> str:
         flags = [token for token in rest if token.startswith("-")]
         if action == "reset" and "--hard" in flags:
             return GIT_PROTECT + " git reset --hard discards uncommitted work."
-        if action == "clean":
-            force = "--force" in flags or _short_flags(flags, "f")
-            dry = "--dry-run" in flags or _short_flags(flags, "n")
-            if force and not dry:
-                return GIT_PROTECT + " forced git clean deletes untracked files."
-        if action == "stash":
-            subcommand = operands[0] if operands else "push"
-            if subcommand not in {"list", "show"}:
-                return GIT_PROTECT + " mutating git stash can drop checkpointed work."
+        if (
+            action == "clean"
+            and ("--force" in flags or _short_flags(flags, "f"))
+            and not ("--dry-run" in flags or _short_flags(flags, "n"))
+        ):
+            return GIT_PROTECT + " forced git clean deletes untracked files."
+        if action == "stash" and (operands[0] if operands else "push") not in {"list", "show"}:
+            return GIT_PROTECT + " mutating git stash can drop checkpointed work."
         if action == "branch":
-            force_delete = "-D" in flags or _short_flags(flags, "D")
+            force_del = "-D" in flags or _short_flags(flags, "D")
             delete = "-d" in flags or "--delete" in flags or _short_flags(flags, "d") or _short_flags(flags, "D")
             force = "--force" in flags or _short_flags(flags, "f") or _short_flags(flags, "F")
-            if force_delete or (delete and force):
+            if force_del or (delete and force):
                 return GIT_PROTECT + " forced git branch delete can drop unmerged work."
-        if action == "worktree":
-            subcommand = operands[0] if operands else ""
-            if subcommand == "remove":
-                return GIT_PROTECT + " git worktree remove can delete the bound worktree."
+        if action == "worktree" and (operands[0] if operands else "") == "remove":
+            return GIT_PROTECT + " git worktree remove can delete the bound worktree."
     return ""
 
 
@@ -552,11 +480,8 @@ def _raw_git_scan(command: str) -> dict:
 
 
 def _session_id(event: dict) -> str:
-    for key in ("session_id", "sessionId", "conversation_id"):
-        value = event.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return ""
+    keys = ("session_id", "sessionId", "conversation_id")
+    return next((v for k in keys if isinstance(v := event.get(k), str) and v.strip()), "")
 
 
 def _short_line(value: str, limit: int) -> str:
@@ -566,19 +491,18 @@ def _short_line(value: str, limit: int) -> str:
 
 def _begin_prompt(memory, package, directory: Path, event: dict, brief: dict) -> bool:
     """A replay is not user authority, and a new turn need not change the routing brief."""
-    session = _session_id(event)
-    state = memory.snapshot_read(directory)
+    session, state = _session_id(event), memory.snapshot_read(directory)
     prompt_id = event.get("prompt_id") or event.get("generation_id") or event.get("message_id")
     key = [session, prompt_id] if isinstance(prompt_id, str) and 0 < len(prompt_id) <= 256 else None
-    recent = state.get("recent_prompts", [])
-    recent = recent if isinstance(recent, list) else []
+    recent = state.get("recent_prompts") if isinstance(state.get("recent_prompts"), list) else []
     if key and key in recent:
         return False
     fresh = memory.prompt_fresh(directory, session, memory.prompt_token(directory, brief))
     starts = state.get("turn_started")
     previous = {k: v for k, v in starts.items() if k != session} if isinstance(starts, dict) else {}
-    starts = dict(list({**previous, session: len(package.runs(directory))}.items())[-8:])
-    updates: dict[str, object] = {"turn_started": starts}
+    updates: dict[str, object] = {
+        "turn_started": dict(list({**previous, session: len(package.runs(directory))}.items())[-8:])
+    }
     if key:
         updates["recent_prompts"] = [*recent[-15:], key]
     _write_state(memory, directory, updates)
@@ -591,35 +515,33 @@ def _turn_start(state: dict, event: dict, row_count: int) -> int:
     return start if type(start) is int and 0 <= start <= row_count else row_count
 
 
-def _gate_blockers(row: dict) -> frozenset[tuple[str, str]]:
+def _gate_pairs(
+    row: dict, *, code: str = "", severity: str = "", val_key: str = "subject"
+) -> frozenset[tuple[str, str]]:
+    k1 = "subject" if code else "code"
     return frozenset(
-        (str(item.get("code", "")), str(item.get("subject", "")))
-        for item in row.get("findings", [])
-        if isinstance(item, dict) and item.get("severity") == "block"
-    )
-
-
-def _gate_diagnostics(row: dict) -> frozenset[tuple[str, str]]:
-    return frozenset(
-        (str(item.get("subject", "")), str(item.get("signature", "")))
-        for item in row.get("findings", [])
-        if isinstance(item, dict) and item.get("code") == "verify-failed" and item.get("signature")
+        (str(i.get(k1, "")), str(i.get(val_key, "")))
+        for i in row.get("findings", [])
+        if isinstance(i, dict)
+        and (not severity or i.get("severity") == severity)
+        and (not code or (i.get("code") == code and i.get(val_key)))
     )
 
 
 def _new_gate_evidence(current: dict, past: list[dict]) -> bool:
-    blockers = _gate_blockers(current)
-    if not blockers:
+    if not (blockers := _gate_pairs(current, severity="block")):
         return False
     similar = [
-        row for row in past if row.get("kind") == "gate" and not row.get("probe") and _gate_blockers(row) == blockers
+        r
+        for r in past
+        if r.get("kind") == "gate" and not r.get("probe") and _gate_pairs(r, severity="block") == blockers
     ]
     if not similar:
         return True
-    tree, diags = current.get("product_tree"), _gate_diagnostics(current)
-    if not tree or any(row.get("product_tree") == tree for row in similar):
+    tree, diags = current.get("product_tree"), _gate_pairs(current, code="verify-failed", val_key="signature")
+    if not tree or any(r.get("product_tree") == tree for r in similar):
         return False
-    return bool(diags) and not any(_gate_diagnostics(row) == diags for row in similar)
+    return bool(diags) and not any(_gate_pairs(r, code="verify-failed", val_key="signature") == diags for r in similar)
 
 
 def _new_execution_evidence(current: dict, prior: list[dict]) -> bool:
@@ -666,8 +588,7 @@ def _replan_reason(route, root: Path, slug: str, brief: dict, task: str) -> str:
 
 
 def _stop_action(memory, package, route, root: Path, slug: str, directory: Path, event: dict) -> Action:
-    state = memory.snapshot_read(directory)
-    rows = package.runs(directory)
+    state, rows = memory.snapshot_read(directory), package.runs(directory)
     start = _turn_start(state, event, len(rows))
     consumed = state.get("stop_evidence", 0)
     if event.get("continuing") and state.get("stop_session") != _session_id(event):
@@ -677,12 +598,11 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
     elif event.get("continuing"):
         return Action()
     pending = "pending" in event
-    exec_kinds = {"run", "gate"}
     index = next(
         (
             i
             for i in range(len(rows) - 1, start - 1, -1)
-            if rows[i].get("kind", "run") in exec_kinds and not rows[i].get("probe")
+            if rows[i].get("kind", "run") in {"run", "gate"} and not rows[i].get("probe")
         ),
         None,
     )
@@ -695,7 +615,6 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
             ),
             None,
         )
-    # A pending snapshot can be updated independently of whether Stop resumes.
     if index is None and not pending:
         if consumed and not _session_id(event) and not event.get("continuing"):
             return Action(context="stalled: no new execution evidence.")
@@ -707,12 +626,8 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
         return Action()
     action = _settle(route, root, slug, brief, rows[index], rows[:index], after_rows=rows[index + 1 :])
     if action.block and brief.get("reset_recommended"):
-        action = Action(
-            context=(
-                f"Context reset recommended ({slug}): sustained session churn; "
-                "start a fresh session and run `spec.py next`."
-            )
-        )
+        ctx = f"Context reset recommended ({slug}): sustained session churn; "
+        action = Action(context=ctx + "start a fresh session and run `spec.py next`.")
     _write_state(
         memory, directory, {"stop_evidence": len(rows), "stop_session": _session_id(event) if action.block else None}
     )
@@ -724,36 +639,30 @@ def _settle(
 ) -> Action:
     state = brief["state"]
     if state == "parked-only":
-        context = (
+        ctx = (
             "List what you already tried and present up to four decisions with evidence and options."
             if brief.get("decisions")
             else "waiting by decision; do not ask again."
         )
-        return Action(context="parked-only: " + context)
-    blocked = brief["recovery"].get("blocked")
-    if state == "stalled" and blocked:
+        return Action(context="parked-only: " + ctx)
+    if state == "stalled" and brief["recovery"].get("blocked"):
         return Action(context=("stalled: " + route.brief(root, slug, projection=brief))[: route.BRIEF_BUDGET])
     kind = current.get("kind", "run")
+    resume_reason = DELIVER_NEXT if state == "deliver" else route.brief(root, slug, projection=brief)
     if kind in {"unblock", "amend", "park-decision"} or (kind == "park" and state in {"run", "deliver"}):
-        return Action(
-            block=True,
-            reason=DELIVER_NEXT if state == "deliver" else route.brief(root, slug, projection=brief),
-        )
+        return Action(block=True, reason=resume_reason)
     if (
         current.get("blocked")
         and brief.get("ready")
         and not any(
-            row.get("task") == current.get("task") and row.get("cmd") == current.get("cmd") and row.get("blocked")
-            for row in prior
+            (r.get("task"), r.get("cmd"), r.get("blocked")) == (current.get("task"), current.get("cmd"), True)
+            for r in prior
         )
     ):
         return Action(block=True, reason=route.brief(root, slug, projection=brief))
     if not _new_execution_evidence(current, prior):
         if state in {"run", "deliver"} and any(r.get("kind") in {"unblock", "amend"} for r in after_rows):
-            return Action(
-                block=True,
-                reason=DELIVER_NEXT if state == "deliver" else route.brief(root, slug, projection=brief),
-            )
+            return Action(block=True, reason=resume_reason)
         return Action(
             context="stalled: no new execution evidence; report the blocker and do not ask the user to choose a fix."
         )
@@ -761,8 +670,7 @@ def _settle(
         return Action(block=True, reason=DELIVER_NEXT)
     if current.get("exit") == 0 and current.get("checkpoint"):
         return Action(block=True, reason=route.brief(root, slug, projection=brief))
-    gate_subject = (brief["gate"].get("action") or {}).get("subject", "")
-    task = current.get("task") or gate_subject
+    task = current.get("task") or (brief["gate"].get("action") or {}).get("subject", "")
     return Action(block=True, reason=_replan_reason(route, root, slug, brief, task))
 
 
@@ -771,8 +679,7 @@ def _retire_legacy_git_hooks(root: Path) -> list[str]:
     try:
         import gitx
 
-        retired = gitx.legacy_git_hooks(root, retire=True)
-        remaining = gitx.legacy_git_hooks(root)
+        retired, remaining = gitx.legacy_git_hooks(root, retire=True), gitx.legacy_git_hooks(root)
     except (OSError, ValueError) as exc:
         return [f"Spec could not retire legacy Git hooks ({exc}); run spec.py doctor --fix."]
     notes = []
@@ -782,25 +689,21 @@ def _retire_legacy_git_hooks(root: Path) -> list[str]:
     if remaining:
         names = ", ".join(sorted(Path(path).name for path in remaining))
         notes.append(
-            f"Spec could not retire Git hooks ({names}); they block commits. "
-            "Check their permissions, then run spec.py doctor --fix."
+            f"Spec could not retire Git hooks ({names}); they block commits. Check perms, run spec.py doctor --fix."
         )
     return notes
 
 
 def _context_extras(memory, root: Path, name: str, event: dict, spec: str, card: dict, policy: str) -> list[str]:
-    """Reserve a small host-only tail before rendering the shared projection.
-
-    Compact recovery remains in the route's Pending line; it is not copied
-    from state here. The small Charter summary cannot crowd out Next.
-    """
-    extras: list[str] = []
-    if name == "start":
-        if event.get("source") == "compact":
-            extras.append("Keep the frozen goal and acceptance; adapt the next step to the evidence.")
-        extras.extend(_retire_legacy_git_hooks(root))
-        extras.append("Charter: " + _short_line(policy, 90))
-    return extras
+    """Reserve a small host-only tail before rendering the shared projection."""
+    if name != "start":
+        return []
+    extras = (
+        ["Keep the frozen goal and acceptance; adapt the next step to the evidence."]
+        if event.get("source") == "compact"
+        else []
+    )
+    return [*extras, *_retire_legacy_git_hooks(root), "Charter: " + _short_line(policy, 90)]
 
 
 def _pre_tool(event: dict) -> Action:
@@ -817,18 +720,14 @@ def _pre_tool(event: dict) -> Action:
         return Action(deny=True, reason=bypass)
     # Resolve the package binding only when the command can touch Git state;
     # harmless commands never pay for HEAD/spec.md reads.
-    owns_git = any(action in {"commit", "push"} for action, _args in invocations)
-    destructive_actions = any(
-        action in {"reset", "clean", "stash", "branch", "worktree"} for action, _args in invocations
-    )
+    owns_git = any(action in {"commit", "push"} for action, _ in invocations)
+    destructive_actions = any(a in {"reset", "clean", "stash", "branch", "worktree"} for a, _ in invocations)
     if owns_git or destructive_actions:
         active, archived = _binding_slugs(spec_root)
         if owns_git and (active or archived):
             return Action(deny=True, reason=GIT_DENY)
-        if destructive_actions and active:
-            destructive = _git_destructive_reason(invocations)
-            if destructive:
-                return Action(deny=True, reason=destructive)
+        if destructive_actions and active and (destructive := _git_destructive_reason(invocations)):
+            return Action(deny=True, reason=destructive)
     return Action()
 
 
@@ -868,8 +767,7 @@ def handle(name: str, event: dict) -> Action:
             except (OSError, ValueError):
                 return Action()
             notes = _retire_legacy_git_hooks(root)
-            card = route.archived_card(root) or route.worktree_card(root)
-            if card:
+            if card := route.archived_card(root) or route.worktree_card(root):
                 notes.append(f"Spec {card['slug']}: {card['state']}\n{card['next']}")
                 if card.get("worktree"):
                     notes.append(f"Worktree: {card['worktree']}")
@@ -929,15 +827,14 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 action = Action()
             if action.deny:
+                out = {"decision": "block", "reason": action.reason}
                 try:
                     from adapters import encode
 
-                    out = encode(args.host, "pre_tool", action)
+                    out = encode(args.host, "pre_tool", action) or out
                 except Exception:
-                    out = {"decision": "block", "reason": action.reason}
-                if out:
-                    print(json.dumps(out, ensure_ascii=False))
-        return 0
+                    pass
+                print(json.dumps(out, ensure_ascii=False))
     return 0
 
 

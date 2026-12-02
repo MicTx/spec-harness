@@ -30,52 +30,47 @@ def parser() -> argparse.ArgumentParser:
     inherited.add_argument("--root", default=argparse.SUPPRESS)
     inherited.add_argument("--slug", default=argparse.SUPPRESS)
     inherited.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    commands = result.add_subparsers(dest="command", required=True)
-
-    def sub(name: str, **kw):
-        return commands.add_parser(name, parents=[inherited], **kw)
-
-    for name in ("next", "status", "list", "diff", "done", "push", "plan-go"):
-        sub(name)
-    sub("plan-lint").add_argument("--static", action="store_true")
-    quick = sub("quick", help="freeze an in-place small fix")
-    for flag, kw in (
-        ("goal", {}),
-        ("--done", {}),
-        ("--path", {"action": "append", "required": True}),
-        ("--verify", {"required": True}),
+    cmds = result.add_subparsers(dest="command", required=True)
+    names = (
+        "next status list diff done push plan-go plan-lint quick "
+        "plan-amend verify decide unblock check review purge doctor"
+    )
+    subs = {n: cmds.add_parser(n, parents=[inherited]) for n in names.split()}
+    subs["next"].add_argument("--task")
+    for cmd, flag in (
+        ("plan-lint", "--static"),
+        ("plan-amend", "--revise"),
+        ("verify", "--all"),
+        ("decide", "--park"),
+        ("check", "--check-only"),
+        ("purge", "--check"),
+        ("doctor", "--fix"),
     ):
-        quick.add_argument(flag, **kw)
-    amend = sub("plan-amend")
-    amend.add_argument("--file", required=True)
-    amend.add_argument("--revise", action="store_true")
-    amend.add_argument("--by", default="")
-    verify = sub("verify")
-    verify.add_argument("tasks", nargs="*")
-    verify.add_argument("--all", action="store_true")
-    decide = sub("decide")
-    decide.add_argument("text", nargs="?")
-    decide.add_argument("--fork")
-    decide.add_argument("--by", default="V1")
-    decide.add_argument("--park", action="store_true")
-    decide.add_argument("--resolve", metavar="P_ID")
-    decide.add_argument("--choice", choices=("wait", "resolve", "local-commit"))
-    decide.add_argument("--reversal")
-    unblock = sub("unblock")
-    unblock.add_argument("task_id")
-    unblock.add_argument("--reason", required=True)
-    sub("check").add_argument("--check-only", action="store_true")
-    review = sub("review")
-    mode = review.add_mutually_exclusive_group(required=True)
+        subs[cmd].add_argument(flag, action="store_true")
+    subs["quick"].add_argument("goal")
+    subs["quick"].add_argument("--done")
+    subs["quick"].add_argument("--path", action="append", required=True)
+    subs["quick"].add_argument("--verify", required=True)
+    subs["plan-amend"].add_argument("--file", required=True)
+    subs["plan-amend"].add_argument("--by", default="")
+    subs["verify"].add_argument("tasks", nargs="*")
+    subs["verify"].add_argument("--from", dest="from_source")
+    subs["decide"].add_argument("text", nargs="?")
+    subs["decide"].add_argument("--fork")
+    subs["decide"].add_argument("--by", default="V1")
+    subs["decide"].add_argument("--resolve", metavar="P_ID")
+    subs["decide"].add_argument("--choice", choices=("wait", "resolve", "local-commit"))
+    subs["decide"].add_argument("--reversal")
+    subs["unblock"].add_argument("task_id")
+    subs["unblock"].add_argument("--reason", required=True)
+    subs["doctor"].add_argument("--host", action="append", default=[])
+    rev = subs["review"]
+    mode = rev.add_mutually_exclusive_group(required=True)
     mode.add_argument("--context", action="store_true")
     mode.add_argument("--pass", dest="verdict", action="store_const", const="pass")
     mode.add_argument("--fail", dest="verdict", action="store_const", const="fail")
-    review.add_argument("--by", default="")
-    review.add_argument("summary", nargs="?")
-    sub("purge").add_argument("--check", action="store_true")
-    doctor = sub("doctor")
-    doctor.add_argument("--fix", action="store_true")
-    doctor.add_argument("--host", action="append", default=[])
+    rev.add_argument("--by", default="")
+    rev.add_argument("summary", nargs="?")
     return result
 
 
@@ -206,6 +201,8 @@ def emit(args: argparse.Namespace, result: dict) -> None:
     card = result.get("next")
     if args.command == "quick" and result.get("ready"):
         print(f"{result['slug']}: ready\nEdit the scoped files here, then run spec.py check.")
+    elif "land_command" in result:
+        print(route.render_task_brief(result))
     elif isinstance(card, dict) or result.get("state"):
         data = dict(card if isinstance(card, dict) else result)
         if "worktree" in result:
@@ -277,12 +274,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "push":
             slug = package.resolve_archived_slug(root, args.slug)
         elif args.command == "next":
-            try:
-                slug = package.resolve_slug(root, args.slug)
-                result = route.next_card(root, slug)
-            except ValueError:
-                if args.slug is not None or (result := route.archived_card(root)) is None:
-                    raise
+            if args.task:
+                result = route.task_brief(root, package.resolve_slug(root, args.slug), args.task)
+            else:
+                try:
+                    result = route.next_card(root, package.resolve_slug(root, args.slug))
+                except ValueError:
+                    if args.slug is not None or (result := route.archived_card(root)) is None:
+                        raise
             emit(args, result)
             return 0
         else:
@@ -305,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
             amendment = Path(args.file) if Path(args.file).is_absolute() else root / args.file
             result = plan.amend(root, slug, amendment.read_text(encoding="utf-8"), revise=args.revise, by=args.by)
         elif args.command == "verify":
-            result = evidence.run_tasks(root, slug, None if args.all else args.tasks)
+            result = evidence.run_tasks(root, slug, None if args.all else args.tasks, from_source=args.from_source)
         elif args.command == "unblock":
             result = evidence.unblock_task(root, slug, args.task_id, args.reason)
         elif args.command == "decide":
@@ -326,9 +325,15 @@ def main(argv: list[str] | None = None) -> int:
                 package.append_run(handoff_dir, {"kind": "handoff", "finish": finish_mode, "ts": package.now()})
             result["next"] = route.completion_card(slug, finish_mode)
         emit(args, result)
-        if args.command == "check" and args.check_only:
-            return 0 if result.get("passed", False) else 1
-        return 0 if result.get("ready", result.get("passed", True)) else 1
+        return (
+            0
+            if (
+                result.get("passed", False)
+                if args.command == "check" and args.check_only
+                else result.get("ready", result.get("passed", True))
+            )
+            else 1
+        )
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

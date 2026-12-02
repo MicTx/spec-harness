@@ -22,6 +22,8 @@ Decide what you want to accomplish first, then pick the one document that does i
 - [Git 工作流（中文）](git-workflow.md)
 - [Post-closure hygiene & `.gitignore` (English)](git-hygiene.en.md): automatic cleanup matrix, three-layer ignore model, and `.gitignore` templates.
 - [闭包卫生与 `.gitignore` 指南（中文）](git-hygiene.md)：自动清理边界、三层忽略模型与可复制 `.gitignore` 模板。
+- [Multi-agent parallel execution (English)](multi-agent.md): coordinate `/swarm`, `/teamwork`, or worktrees via `parallel_wave`, `next --task`, and `verify --from`.
+- [多智能体并行执行（中文）](multi-agent.zh.md)：用 `parallel_wave`、`next --task` 与 `verify --from` 协同 `/swarm`、`/teamwork` 或 worktree 并发落地。
 - Root [README (English)](../README-en.md): installation, host selection, and runtime export.
 - Root [README（中文）](../README.md)：安装、宿主选择、导出运行时包和回归命令。
 

@@ -58,24 +58,21 @@ def _branch_entries(worktrees: list[dict], branch: str) -> list[dict]:
 
 
 def _delivery_topology(root: Path, worktrees: list[dict], branch: str, target: str) -> tuple[Path, Path | None, Path]:
-    delivery_entries = _branch_entries(worktrees, branch)
+    def single_entry(name: str, role: str) -> list[dict]:
+        entries = _branch_entries(worktrees, name)
+        if len(entries) > 1:
+            paths = ", ".join(str(e["path"]) for e in entries)
+            raise ValueError(f"multiple worktrees are bound to {role} branch {name}: {paths}")
+        return entries
+
+    delivery_entries = single_entry(branch, "delivery")
     if not delivery_entries:
         raise ValueError(f"no worktree is bound to delivery branch {branch}")
-    if len(delivery_entries) > 1:
-        raise ValueError(
-            f"multiple worktrees are bound to delivery branch {branch}: "
-            + ", ".join(str(e["path"]) for e in delivery_entries)
-        )
     delivery = delivery_entries[0]["path"]
     current = gitx.toplevel(root)
     if current is None or current != delivery.resolve():
         raise ValueError(f"delivery must run from the bound worktree {delivery}; current worktree is {current}")
-    target_entries = _branch_entries(worktrees, target)
-    if len(target_entries) > 1:
-        raise ValueError(
-            f"multiple worktrees are bound to target branch {target}: "
-            + ", ".join(str(e["path"]) for e in target_entries)
-        )
+    target_entries = single_entry(target, "target")
     target_worktree = target_entries[0]["path"] if target_entries else None
     if target_worktree is not None:
         dirty = [
@@ -229,9 +226,12 @@ def deliver(root: Path, slug: str, push_enabled: bool) -> dict:
             gitx.git(root, "checkout", branch, check=False)
         raise
     removed, warnings = _cleanup_delivery(anchor, branch, remote, delete_remote=push_enabled)
-    result = {"branch": branch, "target": target, "merged": True, "pushed": push_enabled, "head": gitx.head(merge_wt)}
-    if removed:
-        result["worktrees"] = removed
-    if warnings:
-        result["warnings"] = warnings
-    return result
+    return {
+        "branch": branch,
+        "target": target,
+        "merged": True,
+        "pushed": push_enabled,
+        "head": gitx.head(merge_wt),
+        **({"worktrees": removed} if removed else {}),
+        **({"warnings": warnings} if warnings else {}),
+    }

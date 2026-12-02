@@ -353,3 +353,70 @@ def path_matches(path: str, pattern: str) -> bool:
         return result
 
     return match(0, 0)
+
+
+def _comp_ends(seg: str) -> tuple[str, str]:
+    first = min((seg.find(c) for c in "*?[" if c in seg), default=len(seg))
+    last = max((seg.rfind(c) for c in "*?]" if c in seg), default=-1)
+    return seg[:first], seg[last + 1 :]
+
+
+def _comp_overlap(a: str, b: str) -> bool:
+    ga, gb = any(c in a for c in "*?["), any(c in b for c in "*?[")
+    if not ga and not gb:
+        return a == b
+    if not ga or not gb:
+        return fnmatch.fnmatchcase(a, b) if not ga else fnmatch.fnmatchcase(b, a)
+    p1, s1 = _comp_ends(a)
+    p2, s2 = _comp_ends(b)
+    return (p1.startswith(p2) or p2.startswith(p1)) and (s1.endswith(s2) or s2.endswith(s1))
+
+
+def _parts(pattern: str) -> list[str]:
+    return [s for s in _portable_path(pattern.removeprefix("new:")).rstrip("/").split("/") if s]
+
+
+def glob_overlap(pattern_a: str, pattern_b: str) -> bool:
+    """Conservative component-wise overlap check for two Spec boundary globs."""
+    pa, pb = _parts(pattern_a), _parts(pattern_b)
+    if not pa or not pb:
+        return False
+    la = not any(any(c in s for c in "*?[") for s in pa)
+    lb = not any(any(c in s for c in "*?[") for s in pb)
+    memo: dict[tuple[int, int], bool] = {}
+
+    def match(i: int, j: int) -> bool:
+        if (i, j) in memo:
+            return memo[(i, j)]
+        if i == len(pa) and j == len(pb):
+            res = True
+        elif i == len(pa) or j == len(pb):
+            res = (la or all(s == "**" for s in pb[j:])) if i == len(pa) else (lb or all(s == "**" for s in pa[i:]))
+        elif pa[i] == "**" or pb[j] == "**":
+            res = (pa[i] == "**" and match(i + 1, j)) or (pb[j] == "**" and match(i, j + 1)) or match(i + 1, j + 1)
+        else:
+            res = _comp_overlap(pa[i], pb[j]) and match(i + 1, j + 1)
+        memo[(i, j)] = res
+        return res
+
+    return match(0, 0)
+
+
+def boundaries_overlap(globs_a: tuple[str, ...], globs_b: tuple[str, ...]) -> bool:
+    return any(glob_overlap(a, b) for a in globs_a for b in globs_b)
+
+
+def parallel_waves(ready: list[Task]) -> tuple[list[list[str]], dict[str, list[str]]]:
+    """Partition ready tasks into disjoint-boundary parallel waves and per-task conflict lists."""
+    conflicts = {t.id: [u.id for u in ready if u.id != t.id and boundaries_overlap(t.globs, u.globs)] for t in ready}
+    remaining, waves = list(ready), []
+    while remaining:
+        wave, next_rem = [], []
+        for task in remaining:
+            if any(task.id in conflicts[c] for c in wave):
+                next_rem.append(task)
+            else:
+                wave.append(task.id)
+        waves.append(wave)
+        remaining = next_rem
+    return waves, conflicts

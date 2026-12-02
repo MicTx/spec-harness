@@ -16,7 +16,7 @@ A v3 package stores `spec.md`, `tasks.md`, and `runs.jsonl` under `.spec/specs/Y
 
 `/spec` routes an unbound goal to `plan` (or the [two-call quick path](references/exec.md) for a small reversible goal on a clean checkout), an unfrozen bound package to `update`, and a frozen bound package to execution. Plan backward from failure, then `plan-go`.
 
-No session brief: run `python3 <skill-dir>/scripts/spec.py next`. On fresh failure evidence, replan within the frozen goal and acceptance. Stop uses verified checkpoints and unseen blockers (or `reset_recommended` churn handoff to a fresh session); see [recovery](references/exec.md#delivery-recovery).
+No session brief: run `python3 <skill-dir>/scripts/spec.py next`. On fresh failure evidence, replan within the frozen goal and acceptance. Stop uses verified checkpoints and unseen blockers (or `reset_recommended` churn handoff to a fresh session); see [recovery](references/exec.md#delivery-recovery). When `next` shows `Parallel:` (2+ tasks), fan out via host subagents/worktrees (`next --task <id>`) and land with `verify <id> --from <dir|rev>`; solo hosts run serially.
 
 ## Autonomy Contract
 

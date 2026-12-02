@@ -10,6 +10,10 @@ Quick requires a named clean Git checkout, an unstaged index and no competing dr
 
 After `plan-go`, `/spec run` follows the ready DAG inside each boundary, runs the declared verify, checkpoints, then enters `/spec check`. `verify --all` stops at the first failure and never re-runs checked cards. Repair packages use the same loop. Use `plan-amend` for authorized additions or revisions; `spec.py list` and `spec.py diff` are read-only. `spec.py status` is the read-only state report — next action plus inventory — and it also answers when no package binds the branch. Project verify timeout: 1800s (`SPEC_PROJECT_VERIFY_TIMEOUT` overrides it). CLI output is concise; add `--json` for the full result.
 
+When ready tasks have disjoint boundaries (`len(parallel_wave) >= 2`), `next` shows `Parallel:` and `next --json` exposes `parallel_wave` and `ready_tasks` (with `conflicts_with`). Multi-agent hosts can fan out those tasks into isolated worktrees/clones seeded by `spec.py next --task <id>` (`goal`, `charter`, `boundary`, `criteria`, `verify`, `directive`, `land_command`); single-agent hosts run `verify` sequentially.
+
+Land finished slices sequentially via `spec.py verify <id> --from <dir|rev>` (worktree, clone, or Git commit). Under a cross-worktree lock, Spec fails closed on outside edits, runs `verify` in a private candidate tree so package root stays clean on failure (recording `source` and `directive`), and applies + checkpoints only on exit 0. See `docs/multi-agent.md`.
+
 ## Delivery Recovery
 
 Start with `spec.py check`, not a probe. `check` and `done` share one verdict. `findings` classify each issue by `code`, `severity`, `owner`, `subject` and `action`. Warnings do not block. Binding, frozen commands, actual failed acceptance, bad proof and unsafe staged/committed changes still block. Never stash, reset or absorb unknown changes. Unstaged outside changes remain untouched; when present, final verifies use a private checkout of the delivery candidate.

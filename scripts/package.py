@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 from pathlib import Path
 
 import gitx
@@ -16,17 +17,18 @@ import local_evidence
 # isort: off
 from ledger import _RUNS_CACHE, ASSERTION, HANDOFF_CHOICES, HANDOFF_ID, OBJECT_ADDRESS, PARK_CHOICES  # noqa: F401
 from ledger import RUN_DURATION, TEMP_ROOT, VOLATILE_OUTPUT, _checkpoint_receipts, _freeze_path  # noqa: F401
-from ledger import _freeze_valid, append_run, checkpoint_receipt, clear_freeze, criteria_status  # noqa: F401
-from ledger import delivery_receipt, effective_finish, failure_signature, frozen_charter, frozen_commands  # noqa: F401
-from ledger import gate_actions, handoff_completed, latest_gate, latest_runs, now, package_baseline  # noqa: F401
+from ledger import _freeze_valid, append_run, atomic_write_text, checkpoint_receipt, clear_freeze  # noqa: F401
+from ledger import criteria_status, delivery_receipt, effective_finish, failure_signature  # noqa: F401
+from ledger import frozen_charter, frozen_commands, gate_actions, handoff_completed, latest_gate  # noqa: F401
+from ledger import latest_runs, now, package_baseline  # noqa: F401
 from ledger import park_decisions, pending_parked, record_digest, require_execution_started, runs  # noqa: F401
 from ledger import seal_freeze, subprocess_output, task_records, verify_groups, worktree_receipt  # noqa: F401
 from pkg_parse import _READ_PACKAGE_CACHE, PROTECTED, SLUG_RE, TASK_BLOCK_RE, TASK_RE, Task, _file_stamp  # noqa: F401
-from pkg_parse import _portable_path, amend_authorized, criteria, dependency_errors, extract_branch, field  # noqa: F401
-from pkg_parse import goal_fingerprint, package_dir, package_kind, package_review_required, parse_charter  # noqa: F401
-from pkg_parse import parse_forks, parse_ledger, parse_tasks, path_matches, read_archived_package  # noqa: F401
-from pkg_parse import read_package, ready_tasks, render_task_marks, repair_origin, scope_patterns  # noqa: F401
-from pkg_parse import section, specs_root, topological_tasks  # noqa: F401
+from pkg_parse import _portable_path, amend_authorized, boundaries_overlap, criteria, dependency_errors  # noqa: F401
+from pkg_parse import extract_branch, field, glob_overlap, goal_fingerprint, package_dir, package_kind  # noqa: F401
+from pkg_parse import package_review_required, parallel_waves, parse_charter, parse_forks, parse_ledger  # noqa: F401
+from pkg_parse import parse_tasks, path_matches, read_archived_package, read_package, ready_tasks  # noqa: F401
+from pkg_parse import render_task_marks, repair_origin, scope_patterns, section, specs_root, topological_tasks  # noqa: F401
 # isort: on
 
 
@@ -41,28 +43,12 @@ def resolve_root(start: str | Path = ".") -> Path:
 
 
 def primary_root(root: Path) -> Path:
-    """Return the primary worktree root for shared `.spec` state.
-
-    Linked spec worktrees own their package trees, but the repo-level charter
-    (`.spec/charter.md`) belongs to the primary checkout,
-    which `git worktree list` always reports first.
-    """
-    result = gitx.git(root, "worktree", "list", "--porcelain", check=False)
-    if result.returncode != 0:
-        return root
-    first = next(
-        (line.removeprefix("worktree ") for line in result.stdout.splitlines() if line.startswith("worktree ")),
-        "",
-    )
-    return Path(first).resolve() if first else root
+    """Return the primary worktree root for shared `.spec` state."""
+    return entries[0]["path"].resolve() if (entries := gitx.worktrees(root)) else root
 
 
 def inventory(root: Path) -> list[dict]:
-    """Read-only machine inventory of active and archived v3 packages.
-
-    This is a plain disk projection for tooling and dashboards; lifecycle
-    next-action semantics stay with route.py, never here.
-    """
+    """Read-only machine inventory of active and archived v3 packages."""
     result = []
     for archived in (False, True):
         base = specs_root(root) / "archive" if archived else specs_root(root)
@@ -75,56 +61,42 @@ def inventory(root: Path) -> list[dict]:
                 continue
             spec = (child / "spec.md").read_text(encoding="utf-8")
             if "spec-format: 3" not in spec:
-                # Frozen pre-v3 packages stay untouched on disk but are not
-                # inventory entries; same membership test as check_all.
                 continue
             text = (child / "tasks.md").read_text(encoding="utf-8")
             records = parse_tasks(text) if archived else task_records(child, text)
-            latest = latest_runs(child)
-            proven = {task.id for task in records if task.checked and latest.get(task.id, {}).get("exit") == 0}
+            proven = {t.id for t in records if t.checked and latest_runs(child).get(t.id, {}).get("exit") == 0}
             criterion = criteria(spec)
             try:
                 branch = extract_branch(spec)
             except ValueError:
                 branch = ""
             result.append(
-                {
-                    "slug": child.name,
-                    "archived": archived,
-                    "branch": branch,
-                    "frozen": bool(re.search(r"(?m)^- frozen:", spec)),
-                    "tasks": {
-                        "total": len(records),
-                        "checked": sum(1 for record in records if record.checked),
-                    },
-                    "criteria": {
-                        "total": len(criterion),
-                        "passed": sum(task in proven for _key, _text, task in criterion),
-                    },
-                }
+                dict(
+                    slug=child.name,
+                    archived=archived,
+                    branch=branch,
+                    frozen=bool(re.search(r"(?m)^- frozen:", spec)),
+                    tasks={"total": len(records), "checked": sum(1 for r in records if r.checked)},
+                    criteria={"total": len(criterion), "passed": sum(t in proven for _k, _t, t in criterion)},
+                )
             )
     return result
 
 
 def worktree_packages(root: Path) -> list[dict]:
     """Active packages bound inside other worktrees of the same repository."""
-    found = []
-    current = gitx.toplevel(root)
+    found, current = [], gitx.toplevel(root)
     for entry in gitx.worktrees(root):
         path = entry["path"]
-        if current is not None and path.resolve() == current:
-            continue
-        specs = path / ".spec" / "specs"
-        if not specs.is_dir():
+        if (current is not None and path.resolve() == current) or not (specs := path / ".spec" / "specs").is_dir():
             continue
         for child in sorted(specs.iterdir()):
-            if not child.is_dir() or child.name == "archive":
-                continue
-            try:
-                branch = extract_branch((child / "spec.md").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            found.append({"slug": child.name, "branch": branch, "worktree": str(path)})
+            if child.is_dir() and child.name != "archive":
+                try:
+                    branch = extract_branch((child / "spec.md").read_text(encoding="utf-8"))
+                    found.append({"slug": child.name, "branch": branch, "worktree": str(path)})
+                except (OSError, ValueError):
+                    continue
     return found
 
 
@@ -134,8 +106,7 @@ def resolve_slug(root: Path, explicit: str | None = None, *, allow_unbound: bool
         if explicit not in packages:
             raise ValueError(f"active package not found: {explicit}")
         return explicit
-    branch = gitx.branch(root)
-    matches = []
+    branch, matches = gitx.branch(root), []
     for slug in packages:
         try:
             if extract_branch((specs_root(root) / slug / "spec.md").read_text(encoding="utf-8")) == branch:
@@ -158,12 +129,12 @@ def resolve_slug(root: Path, explicit: str | None = None, *, allow_unbound: bool
             if len(unbound) == 1:
                 return unbound[0]
         elsewhere = worktree_packages(root)
-        hint = ""
+        parts = ["current branch does not bind one active v3 package"]
         if packages:
-            hint += "; local packages: " + ", ".join(packages)
+            parts.append("local packages: " + ", ".join(packages))
         if elsewhere:
-            hint += "; active in worktrees: " + ", ".join(f"{item['slug']} @ {item['worktree']}" for item in elsewhere)
-        raise ValueError(f"current branch does not bind one active v3 package{hint}")
+            parts.append("active in worktrees: " + ", ".join(f"{i['slug']} @ {i['worktree']}" for i in elsewhere))
+        raise ValueError("; ".join(parts))
     raise ValueError("multiple active packages bind the current branch: " + ", ".join(matches))
 
 
@@ -184,13 +155,7 @@ def _scan_archived_branches(root: Path) -> dict[str, str]:
 
 
 def archived_branch_index(root: Path) -> dict[str, str]:
-    """Disk-cached archive branch index (slug -> bound branch).
-
-    The cache at `.spec/cache/archive-index.json` is valid while the archive
-    directory's ``st_mtime_ns`` is unchanged and the stored entry count still
-    describes the stored mapping; otherwise rescan and write back.  Writing is
-    best effort: a read-only tree just pays the scan on every call.
-    """
+    """Disk-cached archive branch index keyed by archive dir mtime and entry count."""
     archive = specs_root(root) / "archive"
     if not archive.is_dir():
         return {}
@@ -248,17 +213,19 @@ def resolve_parked(root: Path, slug: str, identifier: str, choice: str, by: str,
     return ledger.resolve_parked(root, slug, identifier, choice, by, reason, tree_fp=tree_fp)
 
 
-_SNAPSHOT_CONFIG = tuple(
-    part
-    for option in (
-        "core.fileMode=true",
-        "core.ignoreStat=false",
-        "core.fsmonitor=false",
-        "core.trustctime=true",
-        "core.checkStat=default",
-        "core.splitIndex=false",
-    )
-    for part in ("-c", option)
+_SNAPSHOT_CONFIG = (
+    "-c",
+    "core.fileMode=true",
+    "-c",
+    "core.ignoreStat=false",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.trustctime=true",
+    "-c",
+    "core.checkStat=default",
+    "-c",
+    "core.splitIndex=false",
 )
 
 
@@ -342,8 +309,17 @@ def refresh_product_tree(root: Path, env: dict, depth: int = 0) -> tuple[str, st
             removed.append(name)
             supplements.append((name, str(kind)))
     _update_index(root, env, "--force-remove", removed)
-    add = ("--literal-pathspecs", "add", "-A", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul")
-    _with_index_paths(root, env, selected, *add)
+    _with_index_paths(
+        root,
+        env,
+        selected,
+        "--literal-pathspecs",
+        "add",
+        "-A",
+        "--sparse",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    )
     tree = _write_tree(root, env)
     if not supplements:
         return tree, tree
@@ -362,9 +338,11 @@ def product_delta(root: Path, env: dict, head: str) -> list[bytes]:
 
 
 def owned_product_tree(root: Path, env: dict, patterns: tuple[str, ...], head: str) -> str:
-    paths = product_delta(root, env, head)
-    outside = [name for name in paths if not any(path_matches(os.fsdecode(name), pattern) for pattern in patterns)]
-    restore = (
+    outside = [n for n in product_delta(root, env, head) if not any(path_matches(os.fsdecode(n), p) for p in patterns)]
+    _with_index_paths(
+        root,
+        env,
+        outside,
         "--literal-pathspecs",
         "restore",
         f"--source={head}",
@@ -372,7 +350,6 @@ def owned_product_tree(root: Path, env: dict, patterns: tuple[str, ...], head: s
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     )
-    _with_index_paths(root, env, outside, *restore)
     return _write_tree(root, env)
 
 
@@ -396,14 +373,9 @@ def changed_paths(root: Path, base: str | None = None) -> list[str]:
 
 
 def revision_summary(root: Path, slug: str) -> dict:
-    """Structured revision summary of the bound package against its plan-go baseline.
-
-    Anchor is the recorded baseline head compared to the current worktree, so
-    checkpoint commits and uncommitted edits are both visible in one view.
-    """
+    """Structured revision summary of the bound package against its plan-go baseline."""
     package, _spec, tasks = read_package(root, slug)
-    base = str(package_baseline(package).get("head") or "")
-    if not base:
+    if not (base := str(package_baseline(package).get("head") or "")):
         raise ValueError("package has not passed plan-go")
     files = []
     for line in gitx.git(root, "diff", "--name-status", base, check=False).stdout.splitlines():
@@ -414,30 +386,26 @@ def revision_summary(root: Path, slug: str) -> dict:
         if path.strip() and not path.startswith(".spec/"):
             files.append({"status": "??", "path": path})
     files.sort(key=lambda item: item["path"])
-
     baseline = package_baseline(package)
-    old_ids = set(baseline.get("task_ids") or [])
-    records = parse_tasks(tasks)
-    new_ids = {record.id for record in records}
-    return {
-        "slug": slug,
-        "baseline": base,
-        "files": files,
-        "spec": {
-            "added": max(0, len(_spec.splitlines()) - int(baseline.get("spec_lines") or 0)),
-            "removed": max(0, int(baseline.get("spec_lines") or 0) - len(_spec.splitlines())),
+    old_ids, new_ids = set(baseline.get("task_ids") or []), {r.id for r in parse_tasks(tasks)}
+    s0, t0 = int(baseline.get("spec_lines") or 0), int(baseline.get("tasks_lines") or 0)
+    s1, t1 = len(_spec.splitlines()), len(tasks.splitlines())
+    return dict(
+        slug=slug,
+        baseline=base,
+        files=files,
+        spec={
+            "added": max(0, s1 - s0),
+            "removed": max(0, s0 - s1),
             "changed": hashlib.sha256(_spec.encode()).hexdigest() != baseline.get("spec_fp"),
         },
-        "tasks": {
-            "added": max(0, len(tasks.splitlines()) - int(baseline.get("tasks_lines") or 0)),
-            "removed": max(0, int(baseline.get("tasks_lines") or 0) - len(tasks.splitlines())),
+        tasks={
+            "added": max(0, t1 - t0),
+            "removed": max(0, t0 - t1),
             "changed": hashlib.sha256(tasks.encode()).hexdigest() != baseline.get("tasks_fp"),
         },
-        "task_ids": {
-            "added": sorted(new_ids - old_ids),
-            "removed": sorted(old_ids - new_ids),
-        },
-    }
+        task_ids={"added": sorted(new_ids - old_ids), "removed": sorted(old_ids - new_ids)},
+    )
 
 
 def foreign_index_paths(root: Path, patterns: tuple[str, ...], *, local: bool) -> list[str]:
@@ -455,37 +423,30 @@ def foreign_index_paths(root: Path, patterns: tuple[str, ...], *, local: bool) -
 _GIT_PATH_CHUNK = 200
 
 
-def _tracked_paths(root: Path, candidates: list[str]) -> set[str]:
-    """Batched index lookup: one `ls-files` per 200-path chunk (ARG_MAX guard)."""
-    tracked: set[str] = set()
+def _chunked_git_paths(root: Path, candidates: list[str], *, use_stdin: bool, args: tuple[str, ...]) -> set[str]:
+    found: set[str] = set()
     for start in range(0, len(candidates), _GIT_PATH_CHUNK):
         chunk = candidates[start : start + _GIT_PATH_CHUNK]
-        out = gitx.git(root, "--literal-pathspecs", "ls-files", "-z", "--", *chunk, text=False).stdout
-        tracked.update(os.fsdecode(name) for name in out.split(b"\0") if name)
-    return tracked
+        if use_stdin:
+            res = gitx.git(
+                root, *args, check=False, text=False, input=b"\0".join(os.fsencode(p) for p in chunk) + b"\0"
+            )
+        else:
+            res = gitx.git(root, *args, "--", *chunk, text=False)
+        found.update(os.fsdecode(name) for name in res.stdout.split(b"\0") if name)
+    return found
+
+
+def _tracked_paths(root: Path, candidates: list[str]) -> set[str]:
+    return _chunked_git_paths(root, candidates, use_stdin=False, args=("--literal-pathspecs", "ls-files", "-z"))
 
 
 def _ignored_paths(root: Path, candidates: list[str]) -> set[str]:
-    """Batched ignore lookup: one `check-ignore --stdin` per chunk; exit 1,
-    empty out means nothing in the chunk is ignored."""
-    ignored: set[str] = set()
-    for start in range(0, len(candidates), _GIT_PATH_CHUNK):
-        chunk = candidates[start : start + _GIT_PATH_CHUNK]
-        payload = b"\0".join(os.fsencode(path) for path in chunk) + b"\0"
-        result = gitx.git(root, "check-ignore", "-z", "--stdin", check=False, text=False, input=payload)
-        ignored.update(os.fsdecode(name) for name in result.stdout.split(b"\0") if name)
-    return ignored
+    return _chunked_git_paths(root, candidates, use_stdin=True, args=("check-ignore", "-z", "--stdin"))
 
 
 def git_add_paths(root: Path, paths: list[str]) -> None:
-    """Stage only concrete changed paths admitted by the requested patterns.
-
-    Pattern matching stays in Python; the per-path `ls-files --error-unmatch` /
-    `check-ignore -q` pairs collapse into at most one batched call per chunk
-    per question, so a wide boundary no longer costs two git processes per
-    changed file.  Selection semantics are unchanged: a path is admitted when
-    it is tracked or not ignored.
-    """
+    """Stage concrete changed paths admitted by the requested patterns."""
     changed = gitx.dirty_paths(root, exclude=())
     candidates = sorted(path for path in changed if any(path_matches(path, pattern) for pattern in paths if pattern))
     if any(local_evidence.is_evidence_path(path) for path in candidates) and local_evidence.is_local(root):
@@ -523,3 +484,161 @@ def checkpoint_commit(root: Path, slug: str, title: str, patterns: tuple[str, ..
         message += f"Spec-Verify: {receipt}\n"
     gitx.git(root, "commit", *(["--allow-empty"] if receipt else []), "-m", message)
     return gitx.head(root)
+
+
+def _blob_at(repo_root: Path, tree_or_rev: str, rel: str, env: dict | None = None) -> tuple[str, bytes] | None:
+    kw = {"env": env} if env is not None else {}
+    res = gitx.git(repo_root, "ls-tree", "-z", tree_or_rev, "--", rel, check=False, text=False, **kw)
+    if res.returncode or not res.stdout:
+        return None
+    meta = res.stdout.split(b"\0", 1)[0].split(b"\t", 1)[0].split()
+    mode, oid = meta[0].decode("ascii"), meta[2].decode("ascii")
+    data = gitx.git(repo_root, "cat-file", "blob", oid, text=False, **kw).stdout
+    return mode, data
+
+
+def _merge_three_way(
+    root: Path, source: str, path_str: str, base_head: str, merge_base: str, w_mode: str, w_data: bytes
+) -> bytes:
+    ours = _blob_at(root, base_head, path_str)
+    base = _blob_at(root, merge_base, path_str)
+    if ours is None or ours[0] != w_mode or w_mode == "120000":
+        raise ValueError(f"merge conflict landing {source} on {path_str}")
+    if ours[1] == w_data:
+        return w_data
+    base_data = base[1] if base and base[0] == w_mode else b""
+    if b"\x00" in ours[1] or b"\x00" in base_data or b"\x00" in w_data:
+        raise ValueError(f"merge conflict landing {source} on {path_str}")
+    with tempfile.TemporaryDirectory(prefix="spec-merge-") as tmp:
+        files = [Path(tmp) / n for n in ("ours", "base", "theirs")]
+        for fp, content in zip(files, (ours[1], base_data, w_data)):
+            fp.write_bytes(content)
+        merged = gitx.git(root, "merge-file", "-p", *(str(f) for f in files), check=False, text=False)
+        if merged.returncode != 0:
+            raise ValueError(f"merge conflict landing {source} on {path_str}")
+        return merged.stdout
+
+
+def collect_slice(
+    root: Path, source: str, base_head: str, patterns: tuple[str, ...]
+) -> dict[str, tuple[str, bytes] | None]:
+    """Extract and boundary-audit changes from an isolated worker worktree or Git revision."""
+    cand = Path(source)
+    if not cand.is_absolute():
+        cand = Path.cwd() / source if (Path.cwd() / source).exists() else root / source
+    if cand.is_dir():
+        if not (cand / ".git").exists():
+            raise ValueError(f"invalid --from source (not a Git worktree or commit): {source}")
+        if (src_dir := cand.resolve()) == root.resolve():
+            raise ValueError("--from source cannot be the package root itself")
+        with gitx.temporary_index(src_dir) as s_env:
+            src_tree, _ = refresh_product_tree(src_dir, s_env)
+            src_head = gitx.head(src_dir)
+            mb = gitx.git(root, "merge-base", base_head, src_head, check=False)
+            if mb.returncode != 0:
+                for oid in gitx.stdout(src_dir, "rev-list", "--max-count=64", "HEAD").splitlines():
+                    mb = gitx.git(root, "merge-base", base_head, oid, check=False)
+                    if mb.returncode == 0:
+                        break
+            if mb.returncode != 0:
+                raise ValueError(f"cannot find common base between package HEAD and {source}")
+            return _extract_slice(root, src_dir, source, base_head, mb.stdout.strip(), src_tree, patterns, s_env)
+    if (rev := gitx.git(root, "rev-parse", "--verify", f"{source}^{{commit}}", check=False)).returncode:
+        raise ValueError(f"invalid --from source (not a Git worktree or commit): {source}")
+    oid = rev.stdout.strip()
+    if (mb := gitx.git(root, "merge-base", base_head, oid, check=False)).returncode:
+        raise ValueError(f"cannot find common base between package HEAD and {source}")
+    src_tree = gitx.stdout(root, "rev-parse", f"{oid}^{{tree}}")
+    return _extract_slice(root, root, source, base_head, mb.stdout.strip(), src_tree, patterns, None)
+
+
+def _raw_entries(repo: Path, base: str, tree: str, env: dict | None = None) -> dict[str, tuple[bytes, bytes, bytes]]:
+    kw = {"env": env} if env is not None else {}
+    raw = gitx.git(repo, "diff-tree", "-r", "--no-renames", "--raw", "-z", base, tree, text=False, **kw).stdout
+    items, entries = [p for p in raw.split(b"\0") if p], {}
+    for i in range(0, len(items) - 1, 2):
+        meta, pb = items[i].lstrip(b":").split(), items[i + 1]
+        if product_path(pb):
+            ps = os.fsdecode(pb)
+            if b"160000" in (meta[0], meta[1]):
+                raise ValueError(f"unsupported gitlink change in --from: {ps}")
+            entries[ps] = (meta[4], meta[1], meta[3])
+    return entries
+
+
+def _extract_slice(
+    root: Path,
+    src_dir: Path,
+    source: str,
+    base_head: str,
+    merge_base: str,
+    src_tree: str,
+    patterns: tuple[str, ...],
+    s_env: dict | None,
+) -> dict[str, tuple[str, bytes] | None]:
+    kw = {"env": s_env} if s_env is not None else {}
+    entries = _raw_entries(src_dir, merge_base, src_tree, s_env)
+    if outside := [p for p in entries if not any(path_matches(p, pat) for pat in patterns)]:
+        raise ValueError("worker changed path outside task boundary: " + ", ".join(sorted(outside)[:10]))
+    if not entries:
+        raise ValueError(f"no changes found in --from {source} within task boundary")
+    hc = set()
+    if merge_base != base_head:
+        out = gitx.git(
+            root, "diff-tree", "-r", "--no-renames", "--name-only", "-z", merge_base, base_head, text=False
+        ).stdout
+        hc = {os.fsdecode(p) for p in out.split(b"\0") if p}
+    ops, root_res = {}, root.resolve()
+    for ps, (status, new_mode, new_oid) in entries.items():
+        if status == b"D":
+            if ps in hc and _blob_at(root, base_head, ps) is not None:
+                raise ValueError(f"merge conflict landing {source} on {ps}")
+            ops[ps] = None
+            continue
+        ms = new_mode.decode("ascii")
+        data = gitx.git(src_dir, "cat-file", "blob", new_oid.decode("ascii"), text=False, **kw).stdout
+        if ms == "120000":
+            tgt = data.decode("utf-8", "replace")
+            if Path(tgt).is_absolute() or not (root_res / ps).parent.joinpath(tgt).resolve().is_relative_to(root_res):
+                raise ValueError(f"unsafe symlink target in --from: {ps}")
+        ops[ps] = (ms, _merge_three_way(root, source, ps, base_head, merge_base, ms, data) if ps in hc else data)
+    return ops
+
+
+def stage_slice_tree(root: Path, env: dict, slice_ops: dict[str, tuple[str, bytes] | None]) -> str:
+    for rel, op in slice_ops.items():
+        if op is None:
+            gitx.git(root, "update-index", "--force-remove", "--", rel, env=env)
+        else:
+            oid = (
+                gitx.git(root, "hash-object", "-w", "--stdin", env=env, text=False, input=op[1])
+                .stdout.decode("ascii")
+                .strip()
+            )
+            gitx.git(root, "update-index", "--add", "--cacheinfo", f"{op[0]},{oid},{rel}", env=env)
+    return _write_tree(root, env)
+
+
+def apply_slice(root: Path, slice_ops: dict[str, tuple[str, bytes] | None]) -> dict[str, tuple[str, bytes] | None]:
+    prior: dict[str, tuple[str, bytes] | None] = {}
+    for rel, op in slice_ops.items():
+        dest = root / rel
+        if dest.is_symlink():
+            prior[rel] = ("120000", os.readlink(dest).encode("utf-8"))
+        elif dest.is_file():
+            prior[rel] = ("100755" if dest.stat().st_mode & 0o111 else "100644", dest.read_bytes())
+        else:
+            prior[rel] = None
+        if op is None:
+            dest.unlink(missing_ok=True)
+            continue
+        mode_str, data = op
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+        if mode_str == "120000":
+            dest.symlink_to(data.decode("utf-8"))
+        else:
+            dest.write_bytes(data)
+            dest.chmod(0o755 if mode_str == "100755" else 0o644)
+    return prior

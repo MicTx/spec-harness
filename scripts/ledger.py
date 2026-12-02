@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,9 +45,30 @@ def runs(package: Path) -> list[dict]:
     return list(records)
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to write symlink target: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def append_run(package: Path, record: dict) -> None:
-    with (package / "runs.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    payload = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(package / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        view = memoryview(payload)
+        while view:
+            view = view[os.write(fd, view) :]
+    finally:
+        os.close(fd)
 
 
 def record_digest(value: object) -> str:
@@ -96,10 +119,7 @@ def _freeze_valid(directory: Path, baseline: dict) -> bool:
     if directory.parent.name == "archive" or not baseline:
         return True
     root = directory.parents[2]
-    if not (root / ".git").exists():
-        return baseline.get("evidence_kernel") != 1
-    path = _freeze_path(directory)
-    if not path.exists():
+    if not (root / ".git").exists() or not (path := _freeze_path(directory)).exists():
         return baseline.get("evidence_kernel") != 1
     digest = record_digest([row for row in runs(directory) if row.get("kind") == "baseline"])
     return path.read_text(encoding="ascii").splitlines()[:1] == [digest]
@@ -176,8 +196,10 @@ def gate_actions(row: dict) -> list[dict]:
         "inspect-delivery": 4,
         "choose-handoff": 6,
     }
-    blockers = [item for item in row.get("findings", []) if item.get("severity") == "block"]
-    return sorted(blockers, key=lambda item: priority.get(item.get("action"), 4))
+    return sorted(
+        (item for item in row.get("findings", []) if item.get("severity") == "block"),
+        key=lambda item: priority.get(item.get("action"), 4),
+    )
 
 
 def criteria_status(spec: str, package: Path, records: list[Task]) -> list[tuple[str, str, str, bool]]:
@@ -233,28 +255,33 @@ def frozen_commands(directory: Path, spec: str, records: list[Task], *, legacy: 
     if not baseline.get("goal_fp") or not frozen:
         return []
     errors = []
-    if goal_fingerprint(spec) != baseline["goal_fp"]:
-        errors.append("problem definition changed after plan-go")
-    frozen_criteria = {tuple(row) for row in baseline.get("criteria", [])}
-    if not frozen_criteria <= set(criteria(spec)):
-        errors.append("acceptance criteria changed after plan-go")
+    checks = (
+        (goal_fingerprint(spec) != baseline["goal_fp"], "problem definition changed after plan-go"),
+        (
+            not {tuple(r) for r in baseline.get("criteria", [])} <= set(criteria(spec)),
+            "acceptance criteria changed after plan-go",
+        ),
+        (bool(baseline.get("branch") and extract_branch(spec) != baseline["branch"]), "branch changed after plan-go"),
+        (
+            "task_boundaries" in baseline
+            and any(t.id in frozen and list(t.globs) != baseline["task_boundaries"].get(t.id) for t in records),
+            "task boundary changed after plan-go; add a new task via plan-amend",
+        ),
+        (
+            "task_depends" in baseline
+            and any(t.id in frozen and list(t.depends_on) != baseline["task_depends"].get(t.id) for t in records),
+            "task dependencies changed after plan-go",
+        ),
+    )
+    errors.extend(msg for bad, msg in checks if bad)
     declared = baseline.get("charter_overrides", baseline.get("charter"))
     if declared is not None and parse_charter(spec) != declared:
         errors.append("charter changed after plan-go; use an authorized package decision")
     elif declared is None and "finish" in baseline and parse_charter(spec).get("V4", "commit") != baseline["finish"]:
         errors.append("V4 finish changed after plan-go; use a package decision")
-    if baseline.get("branch") and extract_branch(spec) != baseline["branch"]:
-        errors.append("branch changed after plan-go")
-    if "task_boundaries" in baseline and any(
-        task.id in frozen and list(task.globs) != baseline["task_boundaries"].get(task.id) for task in records
-    ):
-        errors.append("task boundary changed after plan-go; add a new task via plan-amend")
-    if "task_depends" in baseline and any(
-        task.id in frozen and list(task.depends_on) != baseline["task_depends"].get(task.id) for task in records
-    ):
-        errors.append("task dependencies changed after plan-go")
-    for name in sorted(frozen - {task.id for task in records}):
-        errors.append(f"{name}: removed after plan-go; open a new package")
+    errors.extend(
+        f"{name}: removed after plan-go; open a new package" for name in sorted(frozen - {t.id for t in records})
+    )
     accepted, amended, old_amends = {}, {}, {}
     v2 = frozen_charter(directory, spec).get("V2", "strict")
     for row in runs(directory):
@@ -367,12 +394,16 @@ def resolve_parked(
         if frozen_commands(directory, spec, parse_tasks(read_package(root, slug)[2])):
             raise ValueError("handoff choice requires an intact frozen plan")
         live = latest_gate(directory, execution=True)
-        eligible = bool(tree_fp) and live.get("head") == gitx.head(root) and live.get("tree_fp") == tree_fp
-        eligible = eligible and requested in {"merge", "push"} and not pending_parked(directory, spec)
-        eligible = eligible and previous.get("requested", requested) == requested
-        eligible = eligible and any(
-            item.get("code") == "handoff-blocked" and item.get("requested") == requested
-            for item in live.get("findings", [])
+        eligible = (
+            bool(tree_fp)
+            and live.get("head") == gitx.head(root)
+            and live.get("tree_fp") == tree_fp
+            and requested in {"merge", "push"}
+            and not pending_parked(directory, spec)
+            and previous.get("requested", requested) == requested
+            and any(
+                i.get("code") == "handoff-blocked" and i.get("requested") == requested for i in live.get("findings", [])
+            )
         )
         choices = HANDOFF_CHOICES
     else:

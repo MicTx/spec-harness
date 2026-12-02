@@ -11,6 +11,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
 GIT_CONTEXT = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX"})
 GIT_ENV_PREFIXES = ("GIT_CONFIG_", "GIT_OBJECT_DIRECTORY")
 GIT_ENV_EXACT = frozenset({"GIT_INDEX_FILE", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "SSH_ASKPASS", "GIT_SSH_COMMAND"})
@@ -228,3 +233,21 @@ def dirty_paths(root: Path, exclude: tuple[str, ...] = (".spec/",)) -> list[str]
             cands, i = ([f[3:], fields[i]] if extra else [f[3:]]), i + int(extra)
             paths.update(p for p in cands if not any(p.startswith(prefix) for prefix in exclude))
     return sorted(paths)
+
+
+@contextmanager
+def package_lock(root: Path, slug: str):
+    """Advisory cross-worktree lock for serializing package checkpoints and ledger writes."""
+    if not (rel := _maybe_out(root, "rev-parse", "--git-path", f"spec-locks/{slug}.lock")):
+        yield
+        return
+    lock_path = root / rel
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

@@ -26,66 +26,34 @@ from adapters import (
 SHIM_HOSTS = frozenset({"opencode", "pi", "openclaw", "hermes"})
 OWNERSHIP_KEY = "x-spec-owned"
 _HOST_CLIS = {
-    "claude": "claude",
-    "codex": "codex",
-    "devin": "devin",
-    "cursor": "cursor-agent",
-    "gemini": "gemini",
-    "grok": "grok",
-    "opencode": "opencode",
-    "openclaw": "openclaw",
-    "hermes": "hermes",
-    "pi": "pi",
-    "zcode": "zcode",
-    "dsh": "dsh",
+    h: ("cursor-agent" if h == "cursor" else h)
+    for h in "claude codex devin cursor gemini grok opencode openclaw hermes pi zcode dsh".split()
 }
 
 WINDOWS_WRAPPER = """#!/usr/bin/env python3
 \"\"\"Canonical Windows hook launcher owned by spec-harness.\"\"\"
 from __future__ import annotations
-
-import json
-import runpy
-import sys
+import json, runpy, sys
 from pathlib import Path
 
-
-def _candidates(home: Path) -> list[Path]:
-    return [
-        home / ".config" / "magpie" / "library" / "skills" / "spec",
-        home / ".agents" / "skills" / "spec",
-        home / ".claude" / "skills" / "spec",
-        home / ".codex" / "skills" / "spec",
-        home / ".cursor" / "skills" / "spec",
-        home / ".gemini" / "skills" / "spec",
-        home / ".config" / "opencode" / "skills" / "spec",
-        home / ".pi" / "agent" / "skills" / "spec",
-        home / ".openclaw" / "skills" / "spec",
-        home / ".hermes" / "skills" / "spec",
-        home / ".zcode" / "skills" / "spec",
-        home / ".dsh" / "skills" / "spec",
-    ]
-
+_CANDIDATES = (
+    ".config/magpie/library/skills/spec .agents/skills/spec .claude/skills/spec "
+    ".codex/skills/spec .cursor/skills/spec .gemini/skills/spec .config/opencode/skills/spec "
+    ".pi/agent/skills/spec .openclaw/skills/spec .hermes/skills/spec .zcode/skills/spec .dsh/skills/spec"
+).split()
 
 def _resolve_runtime(base: Path) -> Path | None:
-    meta = base / "hook-runtime.json"
     try:
-        data = json.loads(meta.read_text(encoding="utf-8"))
-        root = data.get("runtime_root", "")
-        if root and (Path(root) / "hooks" / "spec_hook.py").is_file():
-            return Path(root) / "hooks" / "spec_hook.py"
+        root = json.loads((base / "hook-runtime.json").read_text(encoding="utf-8")).get("runtime_root", "")
+        if root and (p := Path(root) / "hooks" / "spec_hook.py").is_file():
+            return p
     except (OSError, ValueError, TypeError):
         pass
-    for root in _candidates(Path.home()):
-        target = root / "hooks" / "spec_hook.py"
-        if target.is_file():
-            return target
-    return None
-
+    home = Path.home()
+    return next((t for p in _CANDIDATES if (t := home / p / "hooks" / "spec_hook.py").is_file()), None)
 
 def main() -> int:
-    runtime = _resolve_runtime(Path(__file__).resolve().parent)
-    if runtime is None:
+    if (runtime := _resolve_runtime(Path(__file__).resolve().parent)) is None:
         return 0
     sys.argv = [str(runtime), *sys.argv[1:]]
     try:
@@ -95,7 +63,6 @@ def main() -> int:
     except Exception:
         return 0
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
@@ -306,27 +273,19 @@ def _resolve_runtime_for(launcher: Path, home: Path | None) -> Path | None:
     if runtime_root and (Path(runtime_root) / "hooks" / "spec_hook.py").is_file():
         return Path(runtime_root) / "hooks" / "spec_hook.py"
     base = home if home is not None else Path(os.environ.get("HOME", "~")).expanduser()
+    paths = (
+        ".agents/skills/spec .claude/skills/spec .codex/skills/spec .cursor/skills/spec "
+        ".gemini/skills/spec .openclaw/skills/spec .zcode/skills/spec .config/devin/skills/spec .grok/skills/spec"
+    ).split()
     candidates = [
         env_root("MAGPIE_LIBRARY_SKILLS_DIR", home, ".config", "magpie", "library", "skills") / "spec",
-        base / ".agents" / "skills" / "spec",
-        base / ".claude" / "skills" / "spec",
-        base / ".codex" / "skills" / "spec",
-        base / ".cursor" / "skills" / "spec",
-        base / ".gemini" / "skills" / "spec",
         env_root("XDG_CONFIG_HOME", home, ".config") / "opencode" / "skills" / "spec",
         env_root("PI_DIR", home, ".pi") / "agent" / "skills" / "spec",
-        base / ".openclaw" / "skills" / "spec",
         env_root("HERMES_HOME", home, ".hermes") / "skills" / "spec",
-        base / ".zcode" / "skills" / "spec",
         env_root("DSH_HOME", home, ".dsh") / "skills" / "spec",
-        base / ".config" / "devin" / "skills" / "spec",
-        base / ".grok" / "skills" / "spec",
+        *(base / p for p in paths),
     ]
-    for root in candidates:
-        candidate = root / "hooks" / "spec_hook.py"
-        if candidate.is_file():
-            return candidate
-    return None
+    return next((p / "hooks" / "spec_hook.py" for p in candidates if (p / "hooks" / "spec_hook.py").is_file()), None)
 
 
 def _python_works(launcher: Path) -> bool:
@@ -392,16 +351,15 @@ def _smoke_valid_output(proc: subprocess.CompletedProcess[str]) -> bool:
     return True
 
 
-def _smoke_json_command(command: str) -> bool:
+def _smoke_run(command, *, shell: bool = False, **kwargs) -> bool:
     try:
-        kwargs = {"executable": "/bin/sh"} if os.name != "nt" else {}
         with tempfile.TemporaryDirectory(prefix="spec-smoke-") as tmp:
             root = Path(tmp)
             (root / ".git").mkdir()
             (root / ".spec").mkdir()
             proc = subprocess.run(
                 command,
-                shell=True,
+                shell=shell,
                 input=json.dumps({"cwd": str(root)}) + "\n",
                 capture_output=True,
                 text=True,
@@ -414,23 +372,29 @@ def _smoke_json_command(command: str) -> bool:
         return False
 
 
+def _smoke_json_command(command: str) -> bool:
+    return _smoke_run(command, shell=True, **({"executable": "/bin/sh"} if os.name != "nt" else {}))
+
+
 def _smoke_shim(executable: str, dispatcher: str, host: str, event: str) -> bool:
-    try:
-        with tempfile.TemporaryDirectory(prefix="spec-smoke-") as tmp:
-            root = Path(tmp)
-            (root / ".git").mkdir()
-            (root / ".spec").mkdir()
-            proc = subprocess.run(
-                [executable, dispatcher, "--host", host, event],
-                input=json.dumps({"cwd": str(root)}) + "\n",
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            return _smoke_valid_output(proc)
-    except (OSError, subprocess.SubprocessError):
-        return False
+    return _smoke_run([executable, dispatcher, "--host", host, event])
+
+
+def _probe_runtime(result: dict, issues: list[str], launcher: Path, home: Path | None) -> None:
+    if not launcher.is_file():
+        return
+    result["runtime_ok"] = _resolve_runtime_for(launcher, home) is not None
+    if not result["runtime_ok"]:
+        issues.append("runtime spec_hook.py not found")
+    result["python_ok"] = _python_works(launcher)
+    if not result["python_ok"]:
+        issues.append("working Python 3 not found")
+
+
+def _finish_health(result: dict) -> dict:
+    keys = ("wired", "launcher_exists", "runtime_ok", "python_ok", "smoke_ok")
+    result["healthy"] = all(result[k] for k in keys) and not result["stale"]
+    return result
 
 
 def inspect_host(host: str, home: Path | None = None) -> dict:
@@ -439,37 +403,31 @@ def inspect_host(host: str, home: Path | None = None) -> dict:
     issues: list[str] = []
     expected_stable = stable_launcher_path(home)
     result = {
+        **dict.fromkeys(("wired", "healthy", "launcher_exists", "runtime_ok", "python_ok", "smoke_ok", "stale"), False),
         "host": host,
-        "wired": False,
-        "healthy": False,
-        "launcher_exists": False,
-        "runtime_ok": False,
-        "python_ok": False,
-        "smoke_ok": False,
-        "stale": False,
         "issues": issues,
         "config": str(target),
     }
+
+    def fail(msg: str) -> dict:
+        issues.append(msg)
+        return result
+
     if host not in HOSTS or not capabilities(host):
-        issues.append("host has no hook capability")
-        return result
+        return fail("host has no hook capability")
     if not target.is_file():
-        issues.append("hook config missing")
-        return result
+        return fail("hook config missing")
     try:
         text = target.read_text(encoding="utf-8")
     except OSError as exc:
-        issues.append(f"unreadable hook config: {exc}")
-        return result
+        return fail(f"unreadable hook config: {exc}")
 
     if host in SHIM_HOSTS:
         if "spec-harness" not in text:
-            issues.append("shim missing spec-harness ownership marker")
-            return result
+            return fail("shim missing spec-harness ownership marker")
         executable, dispatcher = _extract_shim_paths(text)
         if not executable or not dispatcher:
-            issues.append("shim missing executable or dispatcher path")
-            return result
+            return fail("shim missing executable or dispatcher path")
         result["wired"] = True
         launcher = Path(dispatcher)
         result["launcher_exists"] = launcher.is_file()
@@ -482,79 +440,53 @@ def inspect_host(host: str, home: Path | None = None) -> dict:
         except OSError:
             result["stale"] = True
         if result["launcher_exists"]:
-            result["runtime_ok"] = _resolve_runtime_for(launcher, home) is not None
-            if not result["runtime_ok"]:
-                issues.append("runtime spec_hook.py not found")
-            result["python_ok"] = _python_works(launcher)
-            if not result["python_ok"]:
-                issues.append("working Python 3 not found")
+            _probe_runtime(result, issues, launcher, home)
             result["smoke_ok"] = _smoke_shim(executable, dispatcher, host, capabilities(host)[0])
             if not result["smoke_ok"]:
                 issues.append("hook smoke probe failed")
-        result["healthy"] = (
-            result["wired"]
-            and result["launcher_exists"]
-            and result["runtime_ok"]
-            and result["python_ok"]
-            and result["smoke_ok"]
-            and not result["stale"]
-        )
-        return result
+        return _finish_health(result)
 
     try:
         data = json.loads(text)
     except ValueError:
-        issues.append("invalid JSON in hook config")
-        return result
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    if not isinstance(hooks, dict):
-        issues.append("missing hooks object")
-        return result
+        return fail("invalid JSON in hook config")
+    if not isinstance(hooks := data.get("hooks") if isinstance(data, dict) else None, dict):
+        return fail("missing hooks object")
+
+    def is_spec_cmd(cmd: str) -> bool:
+        return is_spec_hook_command(host, cmd) or any(name in cmd for name in SPEC_LAUNCHER_NAMES)
 
     event_map = HOSTS[host]["events"]
     expected_events = {event_map[event] for event in capabilities(host)}
-    spec_commands: list[str] = []
-    missing_events: list[str] = []
+    spec_commands, missing_events = [], []
     for event in capabilities(host):
         host_event = event_map[event]
-        cmds = [
-            cmd
-            for cmd in _extract_json_commands(hooks.get(host_event))
-            if is_spec_hook_command(host, cmd) or any(name in cmd for name in SPEC_LAUNCHER_NAMES)
-        ]
+        cmds = [cmd for cmd in _extract_json_commands(hooks.get(host_event)) if is_spec_cmd(cmd)]
         if not cmds:
             missing_events.append(host_event)
-        else:
-            if len(cmds) > 1:
-                result["stale"] = True
-                issues.append(f"duplicate Spec hooks on {host_event}")
-            spec_commands.extend(cmds)
+            continue
+        if len(cmds) > 1:
+            result["stale"] = True
+            issues.append(f"duplicate Spec hooks on {host_event}")
+        spec_commands.extend(cmds)
 
     for host_event, entries in hooks.items():
-        if host_event not in expected_events and any(
-            is_spec_hook_command(host, cmd) or any(name in cmd for name in SPEC_LAUNCHER_NAMES)
-            for cmd in _extract_json_commands(entries)
-        ):
+        if host_event not in expected_events and any(is_spec_cmd(c) for c in _extract_json_commands(entries)):
             result["stale"] = True
             issues.append(f"retired Spec hook on {host_event}")
 
     if missing_events:
-        issues.append("missing hook events: " + ", ".join(missing_events))
-        return result
+        return fail("missing hook events: " + ", ".join(missing_events))
 
     result["wired"] = True
-    launchers: list[Path] = []
-    unguarded = False
-    stale_paths: set[str] = set()
+    launchers, unguarded, stale_paths = [], False, set()
     for cmd in spec_commands:
-        launcher = extract_launcher_path(cmd)
-        if launcher is None:
+        if (launcher := extract_launcher_path(cmd)) is None:
             issues.append(f"unparseable Spec hook command: {cmd}")
             continue
         launchers.append(launcher)
         if os.name != "nt" and 'if [ -f "$0" ]' not in cmd:
-            result["stale"] = True
-            unguarded = True
+            result["stale"] = unguarded = True
         try:
             if launcher.resolve() != expected_stable.resolve():
                 result["stale"] = True
@@ -572,26 +504,8 @@ def inspect_host(host: str, home: Path | None = None) -> dict:
     result["launcher_exists"] = not missing_files
     if missing_files:
         issues.append("missing launcher: " + ", ".join(sorted(set(missing_files))))
-
-    primary = launchers[0]
-    if primary.is_file():
-        result["runtime_ok"] = _resolve_runtime_for(primary, home) is not None
-        if not result["runtime_ok"]:
-            issues.append("runtime spec_hook.py not found")
-        result["python_ok"] = _python_works(primary)
-        if not result["python_ok"]:
-            issues.append("working Python 3 not found")
-
+    _probe_runtime(result, issues, launchers[0], home)
     result["smoke_ok"] = _smoke_json_command(spec_commands[0])
     if not result["smoke_ok"]:
         issues.append("hook smoke probe failed")
-
-    result["healthy"] = (
-        result["wired"]
-        and result["launcher_exists"]
-        and result["runtime_ok"]
-        and result["python_ok"]
-        and result["smoke_ok"]
-        and not result["stale"]
-    )
-    return result
+    return _finish_health(result)

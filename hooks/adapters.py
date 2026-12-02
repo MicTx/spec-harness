@@ -15,105 +15,37 @@ _HOST_FLAG_RE = re.compile(r"(?:^|\s)--host\s+([A-Za-z0-9_-]+)(?:\s|$)")
 
 EVENTS = ("start", "prompt", "pre_tool", "stop")
 
-CLAUDE_EVENTS = {
-    "start": "SessionStart",
-    "prompt": "UserPromptSubmit",
-    "pre_tool": "PreToolUse",
-    "stop": "Stop",
-}
+CLAUDE_EVENTS = {"start": "SessionStart", "prompt": "UserPromptSubmit", "pre_tool": "PreToolUse", "stop": "Stop"}
 CURSOR_EVENTS = {
     "start": "sessionStart",
     "prompt": "beforeSubmitPrompt",
     "pre_tool": "beforeShellExecution",
     "stop": "stop",
 }
-GEMINI_EVENTS = {
-    "start": "SessionStart",
-    "prompt": "BeforeAgent",
-    "pre_tool": "BeforeTool",
-    "stop": "AfterAgent",
-}
+GEMINI_EVENTS = {"start": "SessionStart", "prompt": "BeforeAgent", "pre_tool": "BeforeTool", "stop": "AfterAgent"}
+
+
+def _host(config: str, style: str = "claude", caps: tuple[str, ...] = EVENTS, **extra) -> dict:
+    events = {"cursor": CURSOR_EVENTS, "gemini": GEMINI_EVENTS, "none": {}}.get(style, CLAUDE_EVENTS)
+    return {"config": config, "style": style, "events": events, "capabilities": caps, **extra}
+
 
 HOSTS = {
-    "claude": {
-        "config": "~/.claude/settings.json",
-        "style": "claude",
-        "events": CLAUDE_EVENTS,
-        "capabilities": EVENTS,
-    },
-    "codex": {
-        "config": "~/.codex/hooks.json",
-        "style": "claude",
-        "events": CLAUDE_EVENTS,
-        "capabilities": EVENTS,
-        # Codex 0.171.0 parses hooks.json with a strict schema (only
-        # `description` and `hooks` at the top level) and rejects the whole
-        # file on any unknown key, so hook ownership must live in a sidecar
-        # file next to the config instead of an inline `x-spec-owned` key.
-        "ownership": "sidecar",
-    },
-    "devin": {
-        "config": "~/.config/devin/config.json",
-        "style": "claude",
-        "events": CLAUDE_EVENTS,
-        "capabilities": EVENTS,
-    },
-    "grok": {
-        "config": "~/.grok/hooks/spec.json",
-        "style": "claude",
-        "events": CLAUDE_EVENTS,
-        "capabilities": ("start", "pre_tool"),
-    },
-    "zcode": {
-        "config": "~/.zcode/cli/config.json",
-        "style": "claude",
-        "events": CLAUDE_EVENTS,
-        "capabilities": ("start", "stop"),
-    },
-    "dsh": {
-        "config": "~/.dsh/hooks.json",
-        "style": "claude",
-        "events": CLAUDE_EVENTS,
-        "capabilities": ("pre_tool", "stop"),
-    },
-    "cursor": {
-        "config": "~/.cursor/hooks.json",
-        "style": "cursor",
-        "events": CURSOR_EVENTS,
-        "capabilities": EVENTS,
-    },
-    "gemini": {
-        "config": "~/.gemini/settings.json",
-        "style": "gemini",
-        "events": GEMINI_EVENTS,
-        "capabilities": EVENTS,
-    },
-    "opencode": {
-        "config": "~/.config/opencode/plugins/spec.ts",
-        "style": "shim",
-        "events": CLAUDE_EVENTS,
-        "capabilities": ("start", "prompt", "pre_tool"),
-    },
-    "pi": {
-        "config": "~/.pi/agent/extensions/spec.ts",
-        "style": "shim",
-        "events": CLAUDE_EVENTS,
-        "capabilities": EVENTS,
-    },
-    "openclaw": {
-        "config": "~/.openclaw/plugins/spec.ts",
-        "style": "shim",
-        "events": CLAUDE_EVENTS,
-        "capabilities": EVENTS,
-    },
-    "hermes": {
-        "config": "~/.hermes/plugins/spec/__init__.py",
-        "style": "shim",
-        "events": CLAUDE_EVENTS,
-        "capabilities": ("prompt", "pre_tool"),
-    },
-    "claude-desktop": {"config": "", "style": "none", "events": {}, "capabilities": ()},
-    "agents": {"config": "", "style": "none", "events": {}, "capabilities": ()},
+    "claude": _host("~/.claude/settings.json"),
+    # Codex 0.171.0 rejects unknown top-level keys in hooks.json; keep ownership in a sidecar.
+    "codex": _host("~/.codex/hooks.json", ownership="sidecar"),
+    "devin": _host("~/.config/devin/config.json"),
+    "grok": _host("~/.grok/hooks/spec.json", caps=("start", "pre_tool")),
+    "zcode": _host("~/.zcode/cli/config.json", caps=("start", "stop")),
+    "dsh": _host("~/.dsh/hooks.json", caps=("pre_tool", "stop")),
+    "cursor": _host("~/.cursor/hooks.json", "cursor"),
+    "gemini": _host("~/.gemini/settings.json", "gemini"),
+    "opencode": _host("~/.config/opencode/plugins/spec.ts", "shim", ("start", "prompt", "pre_tool")),
+    "pi": _host("~/.pi/agent/extensions/spec.ts", "shim"),
+    "openclaw": _host("~/.openclaw/plugins/spec.ts", "shim"),
+    "hermes": _host("~/.hermes/plugins/spec/__init__.py", "shim", ("prompt", "pre_tool")),
+    "claude-desktop": _host("", "none", ()),
+    "agents": _host("", "none", ()),
 }
 
 MATCHERS = {"pre_tool": "Bash"}
@@ -128,48 +60,48 @@ def env_root(var: str, home: Path | None, *parts: str) -> Path:
     return default if home is not None else Path(os.environ.get(var, default)).expanduser()
 
 
+_ENV_PATHS = {
+    "pi": ("PI_DIR", ".pi", "agent/extensions/spec.ts"),
+    "opencode": ("XDG_CONFIG_HOME", ".config", "opencode/plugins/spec.ts"),
+    "hermes": ("HERMES_HOME", ".hermes", "plugins/spec/__init__.py"),
+    "dsh": ("DSH_HOME", ".dsh", "hooks.json"),
+}
+
+
 def config_path(host: str, home: Path | None = None) -> Path:
-    if host == "pi":
-        return env_root("PI_DIR", home, ".pi") / "agent" / "extensions" / "spec.ts"
-    if host == "opencode":
-        return env_root("XDG_CONFIG_HOME", home, ".config") / "opencode" / "plugins" / "spec.ts"
-    if host == "hermes":
-        return env_root("HERMES_HOME", home, ".hermes") / "plugins" / "spec" / "__init__.py"
-    if host == "dsh":
-        return env_root("DSH_HOME", home, ".dsh") / "hooks.json"
+    if host in _ENV_PATHS:
+        var, d, sub = _ENV_PATHS[host]
+        return env_root(var, home, d) / sub
     value = str(HOSTS[host]["config"])
-    if value.startswith("~/"):
-        return _home(home) / value[2:]
-    return Path(value).expanduser()
+    return (_home(home) / value[2:]) if value.startswith("~/") else Path(value).expanduser()
 
 
 def decode(host: str, payload: dict) -> dict:
     del host
-    tool_input = payload.get("tool_input") or payload.get("toolInput") or {}
-    if not isinstance(tool_input, dict):
-        tool_input = {}
-    result = dict(payload)
-    result["cwd"] = payload.get("cwd") or payload.get("workspaceRoot") or payload.get("workingDirectory")
-    result["command"] = payload.get("command") or tool_input.get("command", "")
-    result["file_path"] = (
-        payload.get("file_path")
+    ti = payload.get("tool_input") or payload.get("toolInput") or {}
+    ti = ti if isinstance(ti, dict) else {}
+    return {
+        **payload,
+        "cwd": payload.get("cwd") or payload.get("workspaceRoot") or payload.get("workingDirectory"),
+        "command": payload.get("command") or ti.get("command", ""),
+        "file_path": payload.get("file_path")
         or payload.get("filePath")
-        or tool_input.get("file_path")
-        or tool_input.get("filePath", "")
-    )
-    result["source"] = payload.get("source") or payload.get("trigger") or payload.get("reason", "")
-    result["continuing"] = bool(payload.get("stop_hook_active") or payload.get("continuing"))
-    return result
+        or ti.get("file_path")
+        or ti.get("filePath", ""),
+        "source": payload.get("source") or payload.get("trigger") or payload.get("reason", ""),
+        "continuing": bool(payload.get("stop_hook_active") or payload.get("continuing")),
+    }
 
 
 def encode(host: str, event: str, action) -> dict:
+    ev = HOSTS[host]["events"].get(event, event)
     if action.deny:
         if host in {"claude", "codex", "zcode", "dsh", "grok", "devin"}:
             return {
                 "decision": "block",
                 "reason": action.reason,
                 "hookSpecificOutput": {
-                    "hookEventName": HOSTS[host]["events"].get(event, event),
+                    "hookEventName": ev,
                     "permissionDecision": "deny",
                     "permissionDecisionReason": action.reason,
                 },
@@ -178,21 +110,16 @@ def encode(host: str, event: str, action) -> dict:
             return {"permission": "deny", "user_message": action.reason}
         return {"decision": "deny", "reason": action.reason}
     if action.block:
-        if host == "cursor":
-            return {"followup_message": action.reason}
-        return {"decision": "block", "reason": action.reason}
+        return (
+            {"followup_message": action.reason} if host == "cursor" else {"decision": "block", "reason": action.reason}
+        )
     if action.context:
         if host == "cursor":
             # Cursor's only Stop output is a follow-up, which starts another turn; a release sends none.
             return {}
         if host in {"opencode", "pi", "openclaw", "hermes"}:
             return {"context": action.context}
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": HOSTS[host]["events"].get(event, event),
-                "additionalContext": action.context,
-            }
-        }
+        return {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": action.context}}
     return {}
 
 

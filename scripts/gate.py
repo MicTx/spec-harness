@@ -12,15 +12,8 @@ import local_evidence
 from package import append_run, candidate_product_tree, changed_paths, criteria, dependency_errors, extract_branch
 from package import foreign_index_paths, frozen_commands as freeze_errors, latest_gate, now, package_baseline
 from package import package_kind, package_review_required, parse_tasks, path_matches, pending_parked, product_delta
-from package import (
-    read_package,
-    record_digest,
-    refresh_product_tree,
-    runs,
-    task_records,
-    tree_fingerprint,
-    verify_groups,
-)
+from package import read_package, record_digest, refresh_product_tree, runs, task_records  # isort: skip
+from package import tree_fingerprint, verify_groups  # isort: skip
 # isort: on
 
 
@@ -120,7 +113,7 @@ def compute(
     proof = criteria(spec)
     ids = {task.id for task in records}
     keys = [key for key, _, _ in proof]
-    if not records or not proof or len(keys) != len(set(keys)) or any(task not in ids for _, _, task in proof):
+    if not records or not proof or len(keys) != len(set(keys)) or any(t not in ids for _, _, t in proof):
         items.append(finding("plan-integrity", "criteria or task graph is incomplete", action="restore-plan"))
     if quick:
         if len(records) != 1 or len(proof) != 1 or package_kind(spec) != "quick" or snapshot is None:

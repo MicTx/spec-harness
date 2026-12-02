@@ -61,6 +61,18 @@ def _install_shim(host: str, target: Path, launcher: Path, python_bin: str | Non
     atomic_write(target, rendered)
 
 
+def _read_json_dict(target: Path, *, strict: bool = False) -> dict:
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        if strict:
+            raise ValueError(f"host config is not valid JSON: {target}") from exc
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError(f"host config must be a JSON object: {target}")
+    return data
+
+
 def install_session_hooks(
     host: str,
     home: Path | None = None,
@@ -80,13 +92,7 @@ def install_session_hooks(
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         _backup_config(target)
-        try:
-            data = json.loads(target.read_text(encoding="utf-8"))
-        except ValueError:
-            data = {}
-        if not isinstance(data, dict):
-            raise ValueError(f"host config must be a JSON object: {target}")
-        data = merge_hook_config(host, data, rendered, target)
+        data = merge_hook_config(host, _read_json_dict(target), rendered, target)
     else:
         data = merge_hook_config(host, {}, rendered, target)
     sidecar = ownership_target(host, target)
@@ -100,8 +106,7 @@ def install_session_hooks(
 def uninstall_session_hooks(host: str, home: Path | None = None) -> Path | None:
     if host not in HOSTS or not capabilities(host):
         return None
-    target = target_config(host, home)
-    sidecar = ownership_target(host, target)
+    target, sidecar = target_config(host, home), ownership_target(host, target_config(host, home))
     if host in SHIM_SOURCES:
         if not target.exists():
             return None
@@ -114,12 +119,7 @@ def uninstall_session_hooks(host: str, home: Path | None = None) -> Path | None:
             sidecar.unlink()
         return None
     _backup_config(target)
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise ValueError(f"host config is not valid JSON: {target}") from exc
-    if not isinstance(data, dict):
-        raise ValueError(f"host config must be a JSON object: {target}")
+    data = _read_json_dict(target, strict=True)
     cleaned = strip_spec_hooks(host, data, target)
     if not cleaned.get("hooks") and "hooks" in data:
         cleaned.pop("hooks", None)

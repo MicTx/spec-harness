@@ -4,6 +4,15 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.3.0] - 2026-12-02
+
+### Added
+
+- **Disjoint-boundary parallel waves & overlap warning**: `pkg_parse.parallel_waves()` and `boundaries_overlap()` partition ready tasks into mutually disjoint waves; `spec.py next --json` exposes `parallel_wave` and `ready_tasks` (`conflicts_with`, `criteria`, `directive`), `next` renders a conditional `Parallel:` line when `len(parallel_wave) >= 2`, and `plan-lint` emits a non-blocking `PLAN-002` warning for overlapping independent tasks without skipping `expect` probes.
+- **Cold-start worker briefs (`spec.py next --task <id>`)**: emits a self-contained single-task brief (`goal`, `charter`, `boundary`, `criteria`, `verify`, `directive`, `land_command`) for host-native subagent/worktree dispatch, while single-agent hosts fall back seamlessly to sequential `verify`.
+- **Isolated slice verification & landing (`spec.py verify <id> --from <dir|rev>`)**: accepts a sibling worktree, separate Git clone, or Git revision under a cross-worktree advisory lock (`spec-locks/<slug>.lock`); fails closed on any out-of-boundary change, runs `verify` in a private candidate checkout so the package root stays clean on failure (recording `source` and `directive`), 3-way merges non-conflicting edits against advancing `HEAD`, and applies + creates `Spec-Verify` checkpoints only on exit `0`.
+- **Atomic ledger/state writes & bilingual multi-agent docs**: atomic temp-replace writes for `state.json`, full-write loop for `runs.jsonl`, and bilingual host guides in [docs/multi-agent.md](docs/multi-agent.md) and [docs/multi-agent.zh.md](docs/multi-agent.zh.md).
+
 ## [3.2.1] - 2026-12-01
 
 ### Fixed

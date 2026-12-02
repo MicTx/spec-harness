@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import charter
 import gate
 import gitx
 import local_evidence
@@ -12,10 +13,10 @@ from memory import last_failures, progress_tuple, snapshot_pending, snapshot_rea
 
 # isort: off
 from package import HANDOFF_CHOICES, HANDOFF_ID, PARK_CHOICES, criteria_status, delivery_receipt, effective_finish
-from package import extract_branch, gate_actions, handoff_completed, latest_gate, latest_runs, package_baseline
-from package import package_dir, package_kind, park_decisions, pending_parked, read_archived_package, read_package
-from package import ready_tasks, repair_origin, resolve_archived_slug, resolve_slug, runs, task_records
-from package import tree_fingerprint, worktree_packages, worktree_receipt
+from package import extract_branch, frozen_charter, gate_actions, handoff_completed, latest_gate, latest_runs
+from package import package_baseline, package_dir, package_kind, parallel_waves, park_decisions, pending_parked
+from package import read_archived_package, read_package, ready_tasks, repair_origin, resolve_archived_slug, resolve_slug
+from package import runs, task_records, tree_fingerprint, worktree_packages, worktree_receipt
 # isort: on
 
 STAGE_FOR_STATE = {
@@ -213,38 +214,52 @@ def decide(root: Path, slug: str | None = None) -> dict:
                 if latest_failure.get("final") is True:
                     final_failed = {"id": record.id, "verify": record.command}
                     break
+    waves, conflicts = parallel_waves(ready) if ready else ([], {})
+    ready_task_cards = [
+        dict(
+            id=rec.id,
+            title=rec.title,
+            boundary=list(rec.globs),
+            verify=rec.command,
+            expect=rec.expect,
+            criteria=[{"id": k, "text": txt} for k, txt, tid, _ in latest if tid == rec.id],
+            directive=_single_line(
+                _latest_failed_run(package, rec.id, rec.command).get("directive"), RECOVERY_DIRECTIVE_LIMIT
+            ),
+            conflicts_with=conflicts.get(rec.id, []),
+        )
+        for rec in ready
+    ]
     task_card = (
-        {"id": task.id, "title": task.title, "boundary": task.globs, "verify": task.command, "expect": task.expect}
+        dict(id=task.id, title=task.title, boundary=task.globs, verify=task.command, expect=task.expect)
         if task
         else None
     )
-    result = {
-        "slug": selected,
-        "kind": package_kind(spec),
-        "repair_of": repair_origin(spec),
-        "state": state,
-        "stage": STAGE_FOR_STATE.get(state, "run"),
-        "goal": goal,
-        "task": task_card,
-        "ready": [record.id for record in ready],
-        "parked": parked,
-        "decisions": decisions[:4] if not ready else [],
-        "criteria": [
-            {"id": key, "text": text, "task": task_id, "passed": passed} for key, text, task_id, passed in latest
-        ],
-        "failures": failures,
-        "gate": {
-            "passed": not gate_failures and not parked,
-            "errors": gate_failures,
-            "findings": ledger.get("findings", []),
-            "action": primary,
-        },
-        # `progress` keeps its original 3-field public shape; the hook uses
-        # `progress_token` so a failed gate still counts as fresh evidence.
-        "progress": list(progress[:3]),
-        "progress_token": list(progress),
-        "reset_recommended": _reset_recommended(package, state, len(runs(package))),
-    }
+    result = dict(
+        slug=selected,
+        kind=package_kind(spec),
+        repair_of=repair_origin(spec),
+        state=state,
+        stage=STAGE_FOR_STATE.get(state, "run"),
+        goal=goal,
+        task=task_card,
+        ready=[record.id for record in ready],
+        parallel_wave=waves[0] if waves else [],
+        ready_tasks=ready_task_cards,
+        parked=parked,
+        decisions=decisions[:4] if not ready else [],
+        criteria=[{"id": k, "text": t, "task": tid, "passed": p} for k, t, tid, p in latest],
+        failures=failures,
+        gate=dict(
+            passed=not gate_failures and not parked,
+            errors=gate_failures,
+            findings=ledger.get("findings", []),
+            action=primary,
+        ),
+        progress=list(progress[:3]),
+        progress_token=list(progress),
+        reset_recommended=_reset_recommended(package, state, len(runs(package))),
+    )
     result["recovery"] = _recovery_projection(
         package, task=result["task"], blocked=[] if ready else blocked, final_failed=final_failed
     )
@@ -280,10 +295,9 @@ def _blocked_next(brief: dict) -> str:
 def _next_for_state(brief: dict) -> str:
     if brief["task"]:
         return _task_next(brief)
-    state = brief["state"]
+    state, recovery = brief["state"], brief.get("recovery") or {}
     if state == "deliver":
         return "Run spec.py check for the delivery gate; a pass verifies the final tree and archives."
-    recovery = brief.get("recovery") or {}
     if state == "parked-only":
         return (
             "Every ask carries its evidence ledger: attempts, recommendation, alternatives and consequences."
@@ -291,23 +305,22 @@ def _next_for_state(brief: dict) -> str:
             else "Keep delivery pending as requested; do not ask again."
         )
     if state == "check-failed":
-        item = brief["gate"].get("action")
-        if not item:
+        if not (item := brief["gate"].get("action")):
             first = _single_line(next(iter(brief["gate"]["errors"]), "delivery gate failed"), 100)
             return f"Recorded diagnostic ({first}); inspect with spec.py check --check-only."
         text = _gate_action(item)
         if item.get("action") == "unblock":
-            text += f" Then run spec.py verify {item.get('subject', '')}."
-        elif item.get("action") not in {"bound-worktree", "plan"}:
-            text += " Then run spec.py check."
-        return text
+            return text + f" Then run spec.py verify {item.get('subject', '')}."
+        return text + (" Then run spec.py check." if item.get("action") not in {"bound-worktree", "plan"} else "")
     if state == "stalled":
         if recovery.get("final_failed"):
             return f"Final verification failed for {recovery['task']}; fix it, then run spec.py check."
         return _blocked_next(brief)
-    if state == "plan":
-        return "Finish planning: run plan-lint, resolve gaps, then plan-go."
-    return "Inspect the package state and continue."
+    return (
+        "Finish planning: run plan-lint, resolve gaps, then plan-go."
+        if state == "plan"
+        else "Inspect the package state and continue."
+    )
 
 
 def next_card(
@@ -388,17 +401,18 @@ def render_brief(data: dict, budget: int) -> str:
         optional.append("Worktree: " + str(data["worktree"]))
     if data.get("reset_recommended"):
         optional.append("Reset: high session churn; start a fresh session and run spec.py next.")
+    wave = data.get("parallel_wave") or []
+    if len(wave) >= 2:
+        shown = ", ".join(wave[:4]) + (f" +{len(wave) - 4}" if len(wave) > 4 else "")
+        optional.append(f"Parallel: {shown} (next --task <id>; verify <id> --from <dir|rev>)")
     if failures:
         optional.append("Failure: " + _single_line(failures[0], 180))
     if pending:
         optional.append("Pending: [snapshot; advisory] " + " | ".join(pending[:RECOVERY_PENDING_LIMIT]))
-    directive = recovery.get("directive")
-    if directive:
+    if directive := recovery.get("directive"):
         optional.append("Recovery: " + _single_line(directive, RECOVERY_DIRECTIVE_LIMIT))
     optional.extend("Failure: " + _single_line(item, 160) for item in failures[1:3])
-    optional.extend(
-        f"Parked: {item['id']} {_single_line(item['text'], 160)}" for item in (data.get("parked") or [])[:3]
-    )
+    optional.extend(f"Parked: {i['id']} {_single_line(i['text'], 160)}" for i in (data.get("parked") or [])[:3])
     if data.get("goal"):
         optional.append(_single_line(data["goal"], max(80, budget // 4)))
     for text in optional:
@@ -457,13 +471,16 @@ def status_card(root: Path) -> dict:
 
 
 def worktree_card(root: Path) -> dict | None:
-    candidates = worktree_packages(root)
-    if len(candidates) != 1:
-        return None
-    item = candidates[0]
-    msg = f"Active package is in worktree {item['worktree']}; continue there with spec.py next."
-    return dict(
-        slug=item["slug"], state="elsewhere", stage=STAGE_FOR_STATE["elsewhere"], worktree=item["worktree"], next=msg
+    return (
+        dict(
+            slug=item["slug"],
+            state="elsewhere",
+            stage=STAGE_FOR_STATE["elsewhere"],
+            worktree=item["worktree"],
+            next=f"Active package is in worktree {item['worktree']}; continue there with spec.py next.",
+        )
+        if len(candidates := worktree_packages(root)) == 1 and (item := candidates[0])
+        else None
     )
 
 
@@ -476,3 +493,56 @@ def completion_card(slug: str, finish: str = "commit", push_failed: bool = False
         next_text = f"Delivery complete (V4 {finish}); no active package."
     state = "push" if push_failed else "delivered"
     return dict(slug=slug, state=state, stage=STAGE_FOR_STATE[state], archived=True, next=next_text)
+
+
+def task_brief(root: Path, slug: str | None, task_id: str) -> dict:
+    """Self-contained cold-start brief for delegating a single task to an isolated worker."""
+    selected = slug or resolve_slug(root)
+    package, spec, tasks = read_package(root, selected)
+    if not package_baseline(package):
+        raise ValueError("package has not passed plan-go")
+    records = task_records(package, tasks)
+    rec = next((item for item in records if item.id == task_id), None)
+    if rec is None:
+        raise ValueError(f"unknown task id: {task_id}")
+    ready = ready_tasks(records)
+    _, conflicts = parallel_waves(ready) if ready else ([], {})
+    done_ids = {item.id for item in records if item.checked}
+    is_ready = any(r.id == rec.id for r in ready)
+    status = "checked" if rec.checked else "blocked" if rec.blocked else "ready" if is_ready else "waiting-depends"
+    goal = next((ln[2:].removeprefix("goal:").strip() for ln in spec.splitlines() if ln.startswith("- goal:")), "")
+    crit = [
+        {"id": k, "text": t, "passed": p} for k, t, tid, p in criteria_status(spec, package, records) if tid == rec.id
+    ]
+    directive = _single_line(
+        _latest_failed_run(package, rec.id, rec.command).get("directive"), RECOVERY_DIRECTIVE_LIMIT
+    )
+    return dict(
+        slug=selected,
+        id=rec.id,
+        title=rec.title,
+        status=status,
+        missing_depends=[dep for dep in rec.depends_on if dep not in done_ids],
+        goal=goal,
+        charter=charter.summary_line(root, frozen_charter(package, spec)),
+        boundary=list(rec.globs),
+        verify=rec.command,
+        expect=rec.expect,
+        criteria=crit,
+        directive=directive,
+        conflicts_with=conflicts.get(rec.id, []),
+        land_command=f"spec.py verify {rec.id} --from <worker-dir-or-rev>",
+    )
+
+
+def render_task_brief(card: dict) -> str:
+    lines = [f"Task {card['id']} ({card['slug']}, {card['status']}): {card['title']}"]
+    for key, label in (("goal", "Goal"), ("charter", "Charter"), ("directive", "Last failure")):
+        if card.get(key):
+            lines.append(f"{label}: {card[key]}")
+    lines.append("Boundary (edit ONLY these paths; outside edits fail landing): " + ", ".join(card["boundary"]))
+    if card.get("criteria"):
+        lines.append("Criteria: " + "; ".join(f"{c['id']} {c['text']}" for c in card["criteria"]))
+    if card.get("missing_depends"):
+        lines.append("Missing depends: " + ", ".join(card["missing_depends"]))
+    return "\n".join([*lines, f"Verify: {card['verify']}", f"Land: {card['land_command']}"])

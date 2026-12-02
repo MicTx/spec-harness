@@ -34,27 +34,20 @@ def build_summary(root: Path, slug: str, result: dict) -> str:
     done_items = [f"- {r.title}" for r in records if r.checked or result["finish"] == "worktree"]
     head_sha = gitx.git(root, "rev-parse", "HEAD").stdout.strip()
     lines = [
-        f"# {slug} - Completion Summary",
-        "",
+        f"# {slug} - Completion Summary\n",
         "## Delivery",
         f"- Authorized finish: {result['finish']} (requested: {result['requested_finish']}).",
         *done_items,
-        "",
-        "## Evidence",
+        "\n## Evidence",
         "- Final-tree verifies passed; see runs.jsonl.",
-        "",
-        "## Decisions",
+        "\n## Decisions",
         *(f"- {item['id']} | {item['text']}" for item in decisions),
-        "",
-        "## Parked",
+        "\n## Parked",
         *(f"- {item['id']} | {item['text']}" for item in parked),
-        "",
-        "## Emergent tasks",
+        "\n## Emergent tasks",
         *(f"- {item}" for item in emergent),
-        "",
-        f"- Archived: {now()}",
-        "",
-        "## Git",
+        f"\n- Archived: {now()}",
+        "\n## Git",
         f"- Commit interval: {head_sha}",
     ]
     return "\n".join(lines) + "\n"
@@ -110,8 +103,7 @@ def finish(root: Path, slug: str) -> dict:
     quick = package_baseline(package).get("finish") == "worktree"
     with gitx.temporary_index(root) as env:
         live_tree, before = refresh_product_tree(root, env)
-        result = gate.compute(root, slug, fingerprint=before, snapshot=env if quick else None)
-        if not result["passed"]:
+        if not (result := gate.compute(root, slug, fingerprint=before, snapshot=env if quick else None))["passed"]:
             gate.record(root, slug, result)
             return result
         records = parse_tasks(tasks)
@@ -121,11 +113,10 @@ def finish(root: Path, slug: str) -> dict:
             try:
                 push.preflight(root, slug, spec, list(patterns))
             except push.HandoffBlocked as exc:
-                finding = gate.finding(
+                f = gate.finding(
                     "handoff-blocked", str(exc), exc.subject, owner="user", action="choose-handoff", requested=requested
                 )
-                gate.add(result, finding)
-                gate.record(root, slug, result)
+                gate.record(root, slug, gate.add(result, f))
                 return result
         product_tree = live_tree if quick else owned_product_tree(root, env, patterns, head)
         working = root if live_tree == before == product_tree else gitx.materialize_tree(root, env, product_tree, head)
@@ -136,16 +127,11 @@ def finish(root: Path, slug: str) -> dict:
         )
         result.update(product_tree=product_tree, checks=checks)
         failures = gate.proof_findings(records, checks)
-        candidate_changed = working != root and tree_fingerprint(working) != product_tree
-        if (
-            after != before
-            or gitx.head(root) != head
-            or read_package(root, slug)[1:] != (spec, tasks)
-            or candidate_changed
-        ):
+        cand_changed = working != root and tree_fingerprint(working) != product_tree
+        if after != before or gitx.head(root) != head or read_package(root, slug)[1:] != (spec, tasks) or cand_changed:
             changed = [
                 p
-                for p in gitx.dirty_paths(working if candidate_changed else root, exclude=())
+                for p in gitx.dirty_paths(working if cand_changed else root, exclude=())
                 if not p.startswith(f".spec/specs/{slug}")
             ][:5]
             detail = "product tree or plan changed during final verification" + (
@@ -167,34 +153,29 @@ def finish(root: Path, slug: str) -> dict:
             local_evidence.preflight_archive(root, slug)
             local_evidence.ensure(root)
             local_evidence.untrack(root)
-    marked = render_task_marks(tasks, {task.id: "x" for task in records})
-    (package / "tasks.md").write_text(marked, encoding="utf-8")
+    (package / "tasks.md").write_text(render_task_marks(tasks, {t.id: "x" for t in records}), encoding="utf-8")
     (package / "completion-summary.md").write_text(build_summary(root, slug, result), encoding="utf-8")
-    state_file = package / "state.json"
-    if state_file.is_file() and not state_file.is_symlink():
+    if (state_file := package / "state.json").is_file() and not state_file.is_symlink():
         state_file.unlink()
     destination = package.parent / "archive" / slug
     if destination.parent.is_symlink() or destination.exists() or destination.is_symlink():
         raise ValueError(f"archive destination is not available: {destination}")
     destination.parent.mkdir(exist_ok=True)
     local_evidence.ensure_runtime_ignores(root)
+    package.rename(destination)
     if quick:
-        worktree_receipt(root, slug, gate.archive_digest(package))
-        package.rename(destination)
+        worktree_receipt(root, slug, gate.archive_digest(destination))
         local_evidence.prune_quick_exclude(root, slug)
         return dict(result, slug=slug, archive=str(destination), head=head)
-    package.rename(destination)
     try:
-        paths = list(patterns)
-        if not local:
-            paths += [f".spec/specs/{slug}", f".spec/specs/archive/{slug}"]
+        paths = list(patterns) + ([] if local else [f".spec/specs/{slug}", f".spec/specs/archive/{slug}"])
         git_add_paths(root, paths)
         if staged_product_tree(root) != product_tree:
             raise ValueError("delivery index differs from the verified product tree")
         digest = gate.archive_digest(destination)
         env = dict(gitx.clean_env(), SPEC_DELIVERY_RECEIPT=f"{slug}:{digest}")
-        message = f"feat(spec): deliver {slug}\n\nSpec: {slug}\nSpec-Proof: {digest}"
-        gitx.git(root, "commit", "--allow-empty", "-m", message, env=env)
+        msg = f"feat(spec): deliver {slug}\n\nSpec: {slug}\nSpec-Proof: {digest}"
+        gitx.git(root, "commit", "--allow-empty", "-m", msg, env=env)
         if staged_product_tree(root, revision=gitx.head(root)) != product_tree:
             raise ValueError("the Git hook changed the verified product tree; no delivery was recorded")
     except Exception:

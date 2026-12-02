@@ -152,10 +152,15 @@ def purge(root: Path, dry_run: bool = False) -> dict:
     """Report or localize known records, without commits, pushes or history edits."""
     root = gitx.toplevel(root) or root
     tracked, files = _tracked(root), _files(root)
-    report = {"local_mode": is_local(root), "scopes": list(SCOPES), "dry_run": dry_run, "tracked_before": len(tracked)}
-    report.update(
-        tracked_after=len(tracked), files_on_disk=len(files), bytes_on_disk=sum(p.lstat().st_size for p in files)
-    )
+    report = {
+        "local_mode": is_local(root),
+        "scopes": list(SCOPES),
+        "dry_run": dry_run,
+        "tracked_before": len(tracked),
+        "tracked_after": len(tracked),
+        "files_on_disk": len(files),
+        "bytes_on_disk": sum(p.lstat().st_size for p in files),
+    }
     if not dry_run:
         ensure(root)
         report.update(untracked=untrack(root), tracked_after=0, local_mode=True, marker=str(marker_path(root)))
@@ -213,20 +218,26 @@ def _scan_hygiene(top: Path, primary: Path, common: Path):
         if ref.startswith("refs/heads/spec/"):
             br, sp = ref[11:], wt / ".spec/specs"
             busy = sp.is_dir() and any(p.is_dir() and p.name != "archive" for p in sp.iterdir())
-            if not busy and not gitx.dirty_paths(wt, exclude=()):
-                if not gitx.git(primary, "merge-base", "--is-ancestor", br, target, check=False).returncode:
-                    stale_wts.append((wt, br))
+            if (
+                not busy
+                and not gitx.dirty_paths(wt, exclude=())
+                and not gitx.git(primary, "merge-base", "--is-ancestor", br, target, check=False).returncode
+            ):
+                stale_wts.append((wt, br))
     freezes, stale_frz = common / "spec-freezes", []
     archive_roots = {*(d / "archive" for d in dirs), primary / ".spec/specs/archive"}
     for p in sorted(freezes.iterdir()) if freezes.is_dir() else ():
-        if p.is_file() and not p.is_symlink() and p.name not in active:
-            is_quick = any(
+        if (
+            p.is_file()
+            and not p.is_symlink()
+            and p.name not in active
+            and not any(
                 (sp := ar / p.name / "spec.md").is_file()
                 and re.search(r"(?m)^- kind: quick\s*$", sp.read_text("utf-8", "replace"))
                 for ar in archive_roots
             )
-            if not is_quick:
-                stale_frz.append(p)
+        ):
+            stale_frz.append(p)
     return missing, dead, prunable, stale_wts, stale_frz
 
 
@@ -244,11 +255,12 @@ def audit_hygiene(root: Path, *, fix: bool = False) -> dict:
             fixed["runtime_ignores"] = list(missing)
         if dead and _edit_exclude(top, drop=set(dead)):
             fixed["stale_quick_excludes"] = list(dead)
-        done_wts = []
-        for wt, br in stale_wts:
-            if not gitx.git(primary, "worktree", "remove", str(wt), check=False).returncode:
-                gitx.git(primary, "branch", "-d", br, check=False)
-                done_wts.append(str(wt))
+        done_wts = [
+            str(wt)
+            for wt, br in stale_wts
+            if not gitx.git(primary, "worktree", "remove", str(wt), check=False).returncode
+            and (gitx.git(primary, "branch", "-d", br, check=False) or True)
+        ]
         if done_wts:
             fixed["removed_worktrees"] = done_wts
         if (prunable or done_wts) and not gitx.git(primary, "worktree", "prune", check=False).returncode and prunable:

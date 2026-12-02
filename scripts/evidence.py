@@ -11,25 +11,14 @@ from pathlib import Path
 
 import gitx
 import route
-from package import (
-    append_run,
-    checkpoint_commit,
-    checkpoint_paths,
-    checkpoint_receipt,
-    dependency_errors,
-    failure_signature,
-    frozen_commands,
-    now,
-    package_baseline,
-    render_task_marks,
-    require_execution_started,
-    runs,
-    subprocess_output,
-    task_records,
-    topological_tasks,
-    tree_fingerprint,
-    verify_groups,
-)
+
+# isort: off
+from package import append_run, apply_slice, checkpoint_commit, checkpoint_paths, checkpoint_receipt
+from package import collect_slice, dependency_errors, failure_signature, frozen_commands, now, package_baseline
+from package import path_matches, render_task_marks, require_execution_started, runs, stage_slice_tree
+from package import subprocess_output, task_records, topological_tasks, tree_fingerprint, verify_groups
+
+# isort: on
 from runtime_budget import project_verify_timeout
 
 # Hard cap on failed verifies per task between unblocks: distinct failures never converge by signature.
@@ -161,7 +150,9 @@ def final_batch(root: Path, records: list) -> list[dict]:
     return checks
 
 
-def run_tasks(root: Path, slug: str, selected: list[str] | None = None) -> dict:
+def run_tasks(root: Path, slug: str, selected: list[str] | None = None, *, from_source: str | None = None) -> dict:
+    if from_source and (selected is None or len(selected) != 1):
+        raise ValueError("--from requires exactly one task id")
     package, _spec, tasks = require_execution_started(root, slug)
     if package_baseline(package).get("finish") == "worktree":
         raise ValueError("quick verifies at delivery; run spec.py check after editing")
@@ -176,64 +167,84 @@ def run_tasks(root: Path, slug: str, selected: list[str] | None = None) -> dict:
     drift = frozen_commands(package, _spec, records)
     if drift or (chosen and not package_baseline(package).get("task_ids")):
         raise ValueError("; ".join(drift) or "no frozen verify commands; restore the package baseline")
-    for task in chosen:
-        # Snapshot before the verify runs so a checkpoint failure restores the
-        # index that checkpoint_paths just validated (no foreign staged paths),
-        # not the index the verify command itself may have dirtied.
-        checkpoint_paths(root, slug, task.globs)
-        index_before = _index_command(root, "write-tree")
-        head = gitx.head(root)
-        verified, stdout, stderr = _execute(root, task.command)
-        exit_code, signature = verified["exit"], verified["sig"]
-        history = runs(package)
-        attempt = 1 + sum(row.get("task") == task.id and row.get("kind", "run") == "run" for row in history)
-        record = {
-            **verified,
-            "kind": "run",
-            "task": task.id,
-            "attempt": attempt,
-            "head": head,
-            "final": False,
-            "ts": now(),
-            "tree_fp": tree_fingerprint(root),
-        }
-        directive, mark = "", ""
-        if exit_code == 0:
-            try:
-                if gitx.head(root) != head:
-                    raise ValueError("HEAD changed during verification")
-                receipt = checkpoint_receipt(slug, record)
-                record["checkpoint"] = checkpoint_commit(root, slug, task.title, task.globs, receipt=receipt)
-                mark = "x"
-            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-                if gitx.head(root) == head:
-                    try:
-                        _index_command(root, "read-tree", index_before)
-                    except (OSError, ValueError, subprocess.CalledProcessError) as restore_exc:
-                        record["restore_error"] = _checkpoint_error(restore_exc)
-                record.update(checkpoint_error=_checkpoint_error(exc), verify_exit=0, exit=1)
+    with gitx.package_lock(root, slug):
+        for task in chosen:
+            # Snapshot before the verify runs so a checkpoint failure restores the
+            # index that checkpoint_paths just validated (no foreign staged paths).
+            checkpoint_paths(root, slug, task.globs)
+            index_before = _index_command(root, "write-tree")
+            head = gitx.head(root)
+            slice_ops: dict | None = None
+            if from_source:
+                if dirty := [p for p in gitx.dirty_paths(root) if any(path_matches(p, g) for g in task.globs)]:
+                    raise ValueError(
+                        "package checkout has uncommitted changes inside task boundary: " + ", ".join(dirty[:5])
+                    )
+                slice_ops = collect_slice(root, from_source, head, task.globs)
+                with gitx.temporary_index(root, revision=head) as c_env:
+                    tree_fp = stage_slice_tree(root, c_env, slice_ops)
+                    working = gitx.materialize_tree(root, c_env, tree_fp, head)
+                    verified, stdout, stderr = _execute(working, task.command)
+            else:
+                verified, stdout, stderr = _execute(root, task.command)
+                tree_fp = tree_fingerprint(root)
+            history = runs(package)
+            attempt = 1 + sum(r.get("task") == task.id and r.get("kind", "run") == "run" for r in history)
+            record = dict(
+                **verified,
+                kind="run",
+                task=task.id,
+                attempt=attempt,
+                head=head,
+                final=False,
+                ts=now(),
+                tree_fp=tree_fp,
+                **({"source": from_source} if from_source else {}),
+            )
+            directive, mark = "", ""
+            if verified["exit"] == 0:
+                prior_files = None
+                try:
+                    if gitx.head(root) != head:
+                        raise ValueError("HEAD changed during verification")
+                    if slice_ops is not None:
+                        prior_files = apply_slice(root, slice_ops)
+                    receipt = checkpoint_receipt(slug, record)
+                    record["checkpoint"] = checkpoint_commit(root, slug, task.title, task.globs, receipt=receipt)
+                    mark = "x"
+                except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                    if prior_files is not None:
+                        apply_slice(root, prior_files)
+                    if gitx.head(root) == head:
+                        try:
+                            _index_command(root, "read-tree", index_before)
+                        except (OSError, ValueError, subprocess.CalledProcessError) as restore_exc:
+                            record["restore_error"] = _checkpoint_error(restore_exc)
+                    record.update(checkpoint_error=_checkpoint_error(exc), verify_exit=0, exit=1)
+                    directive = (
+                        f"{task.id}: checkpoint commit failed ({record['checkpoint_error']}); "
+                        f"task stays unticked. Fix the commit blocker, then retry spec.py verify {task.id}."
+                    )
+                    print(directive, file=sys.stderr)
+            else:
+                directive, blocked = ladder(history, task.id, verified["sig"])
                 directive = (
-                    f"{task.id}: checkpoint commit failed ({record['checkpoint_error']}); "
-                    f"task stays unticked. Fix the commit blocker, then retry spec.py verify {task.id}."
+                    f"Verify timed out. {directive}" if stderr.startswith("Spec verify timed out") else directive
                 )
-                print(directive, file=sys.stderr)
-        else:
-            directive, blocked = ladder(history, task.id, signature)
-            if stderr.startswith("Spec verify timed out"):
-                directive = f"Verify timed out. {directive}"
-            if blocked:
-                record["blocked"], mark = True, "!"
-            print(f"--- {task.id} stdout ---\n{stdout[-4096:]}\n--- stderr ---\n{stderr[-4096:]}", file=sys.stderr)
-        if record["exit"] != 0:
-            record["directive"] = directive
-        append_run(package, record)
-        if mark:
-            _mirror_mark(package, task.id, mark)
-        results.append({**record, "directive": directive})
-        if record["exit"] != 0:
-            break
-    ready = all(item["exit"] == 0 for item in results)
-    return dict(results=results, ready=ready, skipped=skipped, next=route.next_card(root, slug))
+                if blocked:
+                    record["blocked"], mark = True, "!"
+                print(f"--- {task.id} stdout ---\n{stdout[-4096:]}\n--- stderr ---\n{stderr[-4096:]}", file=sys.stderr)
+            if record["exit"] != 0:
+                record["directive"] = directive
+            append_run(package, record)
+            if mark:
+                _mirror_mark(package, task.id, mark)
+            results.append({**record, "directive": directive})
+            if record["exit"] != 0:
+                break
+    return dict(
+        results=results, ready=all(i["exit"] == 0 for i in results), skipped=skipped, next=route.next_card(root, slug)
+    )
 
 
 def unblock_task(root: Path, slug: str, task_id: str, reason: str) -> dict:
