@@ -4,7 +4,8 @@ from __future__ import annotations
 
 ROOT_FILES = ("SKILL.md", "install.sh", "pyproject.toml", "LICENSE")
 COPY_DIRS = ("agents", "hooks", "references", "updater")
-IGNORE_PATTERNS = ("__pycache__", "*.pyc", ".DS_Store")
+EXTRA_COPY_PATHS = ("agent-plugin/orca",)
+IGNORE_PATTERNS = ("__pycache__", "*.pyc", ".DS_Store", ".orca", "node_modules")
 SCRIPT_BLACKLIST = frozenset(
     {
         "build_release.py",

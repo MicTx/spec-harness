@@ -60,6 +60,10 @@ def home(tmp_path, monkeypatch):
         "AGENTS_SKILLS_DIR",
         "INSTALL_DIR",
         "BACKUP_ROOT",
+        "ORCA_PLUGIN_DIR",
+        "ORCA_BIN",
+        "ORCA_APPROVE",
+        "NO_ORCA_REGISTER",
     ):
         monkeypatch.delenv(variable, raising=False)
     return path
@@ -560,3 +564,53 @@ def test_installer_skips_hooks_when_native_plugin_installed_unless_forced(home):
     assert (home / ".gemini/settings.json").is_file()
     assert (home / ".codex/hooks.json").is_file()
     assert (home / ".pi/agent/extensions/spec.ts").is_file()
+
+
+def test_update_detects_and_upgrades_orca_plugin(home, release, monkeypatch, capsys):
+    version, archive = release
+    fake_download(monkeypatch, version, archive)
+    orca_log = home / "orca-calls.log"
+    orca_bin = home / "orca-stub"
+    orca_bin.write_text(
+        f"""#!/usr/bin/env python3
+import json, pathlib, sys
+log = pathlib.Path({str(orca_log)!r})
+args = sys.argv[1:]
+with log.open("a", encoding="utf-8") as fh:
+    fh.write(" ".join(args) + "\\n")
+if args[:2] == ["plugin", "list"]:
+    print("local.spec-harness 1.0.0  running  trusted-worker")
+    sys.exit(0)
+if args[:2] == ["plugin", "update"]:
+    print(json.dumps({{"ok": True}}))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    orca_bin.chmod(0o755)
+    monkeypatch.setenv("ORCA_BIN", str(orca_bin))
+
+    install(home, "orca")
+    plugin_dir = home / ".local" / "share" / "spec-harness" / "orca-plugin"
+    marker_file = plugin_dir / ".spec-skill-install"
+    assert marker_file.is_file()
+    set_marker_version(home, "orca", "1.0.0") if False else marker_file.write_text(
+        re.sub(r"(?m)^version=.*$", "version=1.0.0", marker_file.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+
+    assert update_release.main(["--version"]) == 0
+    assert "orca: 1.0.0" in capsys.readouterr().out
+
+    assert update_release.main(["update", "--dry-run"]) == 0
+    assert "Update preview complete." in capsys.readouterr().out
+    assert "version=1.0.0" in marker_file.read_text(encoding="utf-8")
+
+    assert update_release.main(["update"]) == 0
+    out = capsys.readouterr().out
+    assert f"Updated Spec Harness to {version}." in out
+    assert f"version={version}" in marker_file.read_text(encoding="utf-8")
+    assert (plugin_dir / "orca-plugin.json").is_file()
+    calls = orca_log.read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("plugin update local.spec-harness --json") for line in calls)

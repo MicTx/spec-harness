@@ -162,7 +162,7 @@ def test_push_removes_linked_worktree_for_delivery_branch_worktree_topology(tmp_
 
     git(repo, "remote", "add", "origin", str(remote))
     git(repo, "push", "origin", "main", f"spec/{slug}")
-    linked = tmp_path / "linked"
+    linked = repo / ".spec" / "worktrees" / slug
     git(repo, "checkout", "main")
     git(repo, "worktree", "add", str(linked), f"spec/{slug}")
 
@@ -277,7 +277,7 @@ def test_push_keeps_dirty_linked_worktree_and_reports_cleanup_warning(tmp_path):
 
     git(repo, "remote", "add", "origin", str(remote))
     git(repo, "push", "origin", "main", f"spec/{slug}")
-    linked = tmp_path / "linked"
+    linked = repo / ".spec" / "worktrees" / slug
     git(repo, "checkout", "main")
     git(repo, "worktree", "add", str(linked), f"spec/{slug}")
     (linked / "dirty.txt").write_text("keep me\n", encoding="utf-8")
@@ -289,6 +289,48 @@ def test_push_keeps_dirty_linked_worktree_and_reports_cleanup_warning(tmp_path):
     assert git(repo, "branch", "--list", f"spec/{slug}").stdout.strip().lstrip("+ ") == f"spec/{slug}"
     listed = git(repo, "ls-remote", "--heads", "origin").stdout
     assert f"refs/heads/spec/{slug}" in listed
+
+
+def test_push_preserves_external_linked_worktree_and_branch(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import push
+
+    slug = "2026-01-01_external-worktree-keep"
+    repo = _spec_push_repo(tmp_path, slug)
+    ext = tmp_path / "orca-wt"
+    git(repo, "checkout", "main")
+    git(repo, "worktree", "add", str(ext), f"spec/{slug}")
+
+    result = push.deliver(ext, slug, True)
+
+    assert result["pushed"] is True
+    assert ext.exists()
+    assert git(ext, "branch", "--show-current").stdout.strip() == f"spec/{slug}"
+    assert git(repo, "branch", "--list", f"spec/{slug}").stdout.strip().lstrip("+ ") == f"spec/{slug}"
+    assert result["worktrees"] == [
+        {"path": str(ext), "removed": False, "warning": "external worktree kept; clean up manually"}
+    ]
+    assert result["warnings"] == [f"cleanup: {ext}: external worktree kept; clean up manually"]
+
+
+def test_push_blocks_external_linked_worktree_when_target_not_checked_out(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import push
+
+    slug = "2026-01-01_external-worktree-target-missing"
+    repo = _spec_push_repo(tmp_path, slug)
+    ext = tmp_path / "orca-wt"
+    git(repo, "checkout", "-b", "topic/other", "main")
+    git(repo, "worktree", "add", str(ext), f"spec/{slug}")
+
+    with pytest.raises(push.HandoffBlocked, match="cannot switch external worktree") as pre_exc:
+        push.preflight(ext, slug, _preflight_spec(slug), ["app.py"])
+    assert pre_exc.value.subject == "external-worktree"
+
+    with pytest.raises(push.HandoffBlocked, match="cannot switch external worktree") as del_exc:
+        push.deliver(ext, slug, True)
+    assert del_exc.value.subject == "external-worktree"
+    assert git(ext, "branch", "--show-current").stdout.strip() == f"spec/{slug}"
 
 
 def _spec_push_repo(tmp_path: Path, slug: str = "2026-01-01_push-archive-resolution") -> Path:

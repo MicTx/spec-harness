@@ -1,0 +1,63 @@
+{
+  "manifestVersion": 2,
+  "id": "spec-harness",
+  "name": "Spec Harness",
+  "version": "3.5.0",
+  "description": "Control-plane panel and status bar for Spec Harness v3 task packages.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "spec-harness",
+        "title": "Spec Harness",
+        "icon": "package",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "spec-status",
+        "text": "Spec",
+        "icon": "package",
+        "tooltip": "Spec Harness status"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "agent.status.changed" }
+    ],
+    "settings": [
+      {
+        "key": "pythonBin",
+        "type": "string",
+        "title": "Python executable",
+        "default": "",
+        "description": "Optional path to python3 when Orca desktop PATH lacks your preferred interpreter."
+      },
+      {
+        "key": "specRuntimeDir",
+        "type": "string",
+        "title": "Spec runtime directory",
+        "default": "",
+        "description": "Optional path to an installed Spec Harness skill directory or scripts/spec.py."
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" },
+    { "kind": "notifications:show" }
+  ]
+}

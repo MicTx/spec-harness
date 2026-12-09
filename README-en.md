@@ -47,6 +47,7 @@ Without `INSTALL_HOSTS`, the installer detects hosts. `INSTALL_PROFILE=core|full
 | Pi / ZCode / Devin | `pi` / `zcode` / `devin` |
 | DeepSeek Harness / Cursor | `dsh` / `cursor` |
 | Generic agent hosts (shared `.agents/skills` tree) | `agents` |
+| Orca desktop plugin (installed to `~/.local/share/spec-harness/orca-plugin` and tracked by `spec-harness update`) | `orca` |
 
 ## Update
 

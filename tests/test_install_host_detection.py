@@ -83,6 +83,10 @@ def sandbox_env(home: Path, stub_dir: Path | None = None) -> dict[str, str]:
         "XDG_CONFIG_HOME",
         "INSTALL_DIR",
         "FORCE",
+        "ORCA_PLUGIN_DIR",
+        "ORCA_BIN",
+        "ORCA_APPROVE",
+        "NO_ORCA_REGISTER",
     ):
         env.pop(var, None)
     env.update({k: v for k, v in os.environ.items() if k in ("TMPDIR",)})
@@ -257,6 +261,7 @@ def test_explicit_all_bypasses_detection(tmp_path):
     assert result.returncode == 0, result.stderr
     roots = set(install_roots(home))
     assert roots == {rel for _, rel in ALL_HOST_ROOTS}, roots
+    assert (home / ".local" / "share" / "spec-harness" / "orca-plugin" / "orca-plugin.json").is_file()
     assert "Skipping hosts not detected" not in result.stdout
 
 
@@ -354,3 +359,82 @@ def test_unknown_explicit_host_still_rejected(tmp_path):
     result = run_installer(home, extra_env={"INSTALL_HOSTS": "bogus"})
     assert result.returncode != 0
     assert "unknown INSTALL_HOSTS entry: bogus" in result.stderr
+
+
+@requires_bash
+def test_auto_detect_installs_orca_cli_and_handles_approval(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    log_file = tmp_path / "orca-calls.log"
+    state_file = tmp_path / "orca-installed"
+    stub = stubs / "orca"
+    stub.write_text(
+        f"""#!/usr/bin/env python3
+import json, pathlib, sys
+log = pathlib.Path({str(log_file)!r})
+state = pathlib.Path({str(state_file)!r})
+args = sys.argv[1:]
+with log.open("a", encoding="utf-8") as fh:
+    fh.write(" ".join(args) + "\\n")
+if args[:2] == ["plugin", "list"]:
+    if state.exists():
+        print("local.spec-harness 3.4.0  running  trusted-worker")
+    sys.exit(0)
+if args[:2] == ["plugin", "install"]:
+    if "--approve" in args:
+        state.write_text("installed", encoding="utf-8")
+        print(json.dumps({{"ok": True}}))
+        sys.exit(0)
+    err = {{"code": "approval_required", "data": {{"approvalFingerprint": "ap1-demo"}}}}
+    print(json.dumps({{"ok": False, "error": err}}))
+    sys.exit(3)
+if args[:2] == ["plugin", "update"]:
+    print(json.dumps({{"ok": True}}))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+    first = run_installer(home, stubs)
+    assert first.returncode == 0, first.stderr
+    assert "detected hosts: orca" in first.stdout
+    plugin_dir = home / ".local" / "share" / "spec-harness" / "orca-plugin"
+    assert (plugin_dir / "orca-plugin.json").is_file()
+    assert (plugin_dir / ".spec-skill-install").is_file()
+    assert "--approve ap1-demo" in first.stdout
+    assert not state_file.exists()
+
+    approved = run_installer(home, stubs, extra_env={"INSTALL_HOSTS": "orca", "ORCA_APPROVE": "1"})
+    assert approved.returncode == 0, approved.stderr
+    assert state_file.exists()
+    assert "Registered and approved Orca plugin: local.spec-harness" in approved.stdout
+
+    upgraded = run_installer(home, stubs)
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert "Updated Orca plugin: local.spec-harness" in upgraded.stdout
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("plugin update local.spec-harness --json") for line in calls)
+
+
+@requires_bash
+def test_auto_detect_orca_dir_and_dry_run_preview(tmp_path):
+    home = tmp_path / "home"
+    (home / ".orca").mkdir(parents=True)
+    preview = run_installer(home, extra_env={"DRY_RUN": "1"})
+    assert preview.returncode == 0, preview.stderr
+    assert "detected hosts: orca" in preview.stdout
+    assert "would install Orca plugin:" in preview.stdout
+    plugin_dir = home / ".local" / "share" / "spec-harness" / "orca-plugin"
+    assert not plugin_dir.exists()
+
+    installed = run_installer(home, extra_env={"NO_ORCA_REGISTER": "1"})
+    assert installed.returncode == 0, installed.stderr
+    assert (plugin_dir / "orca-plugin.json").is_file()
+
+    upgrade_preview = run_installer(home, extra_env={"DRY_RUN": "1"})
+    assert upgrade_preview.returncode == 0, upgrade_preview.stderr
+    assert "would upgrade Orca plugin in place:" in upgrade_preview.stdout

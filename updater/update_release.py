@@ -132,10 +132,17 @@ def host_roots() -> dict[str, Path]:
     }
 
 
+def orca_plugin_root() -> Path:
+    default = Path.home() / ".local" / "share" / "spec-harness" / "orca-plugin"
+    return Path(os.environ.get("ORCA_PLUGIN_DIR") or default)
+
+
 def installed_hosts() -> list[dict[str, str]]:
     installations = []
-    for host, root in host_roots().items():
-        marker = root / "spec" / ".spec-skill-install"
+    targets: list[tuple[str, Path]] = [(host, root / "spec") for host, root in host_roots().items()]
+    targets.append(("orca", orca_plugin_root()))
+    for host, target in targets:
+        marker = target / ".spec-skill-install"
         if marker.is_symlink() or not marker.is_file():
             continue
         try:
@@ -352,7 +359,7 @@ def run_installer(root: Path, installations: list[dict[str, str]], dry_run: bool
         ):
             raise UpdateError("shared Agents link requires an installer-owned, single-hop Claude skill")
     for item in installations:
-        target = (roots[item["host"]] / "spec").resolve()
+        target = orca_plugin_root().resolve() if item["host"] == "orca" else (roots[item["host"]] / "spec").resolve()
         group = item["profile"]
         if target in owners and owners[target] != group:
             raise UpdateError("hosts sharing a skill must use the same profile")

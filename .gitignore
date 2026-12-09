@@ -51,3 +51,6 @@ tmp/
 
 # Local marketing builds (sales kits with heavy screenshots); never commit.
 marketing/
+
+# Orca plugin generated typings and local artifacts
+.orca/

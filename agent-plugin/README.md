@@ -76,3 +76,4 @@ All six plugin formats package the runtime from the source being built. The `cla
 - The two manifest schemas differ: Agent Plugins has **closed** top-level fields (do not add fields to the template; client-specific data belongs under `extensions`); Claude Code has open top-level fields (unknown fields are ignored).
 - Templates must remain valid JSON apart from placeholders. After rendering, the script rejects any remaining `{{...}}`.
 - In dsh format, `index.js` is a dependency-free Cordis plugin (`inject=['skills']`) that registers the `bundled` provider (rank 600) on `ctx.skills` and strips frontmatter; `package.json` declares `dsh.bundle.patch`. The format follows dsh `docs/user/develop/basic/publish.md` and `packages/experimental/skill-badge`. dsh is a developer preview and has not been live-validated.
+- For the Orca desktop control-plane plugin (Phase 1 MVP), see [`orca/README.md`](orca/README.md).

@@ -14,6 +14,7 @@ from pathlib import Path
 from path_safety import UnsafePathError, ensure_output_outside_root, validate_source_tree
 from payload_contract import (
     COPY_DIRS,
+    EXTRA_COPY_PATHS,
     IGNORE_PATTERNS,
     PROFILE_VALUES,
     ROOT_FILES,
@@ -88,6 +89,9 @@ def main() -> int:
             validate_source_tree(root / name)
         for name in COPY_DIRS:
             validate_source_tree(root / name)
+        for rel in EXTRA_COPY_PATHS:
+            if (root / rel).exists():
+                validate_source_tree(root / rel)
         validate_source_tree(root / "scripts")
     except UnsafePathError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -106,6 +110,9 @@ def main() -> int:
 
     for name in COPY_DIRS:
         copy_tree(root / name, output / name)
+
+    for rel in EXTRA_COPY_PATHS:
+        copy_tree(root / rel, output / rel)
 
     scripts_output = output / "scripts"
     scripts_output.mkdir(parents=True, exist_ok=True)

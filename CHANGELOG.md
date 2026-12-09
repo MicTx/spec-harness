@@ -4,6 +4,17 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.5.0] - 2026-12-09
+
+### Added
+
+- **Orca desktop control-plane plugin (`agent-plugin/orca/`, Phase 1 MVP)**: adds a `trusted-worker` sidebar panel (`Overview`, `Tasks`, and `Doctor` views) and status bar item backed by `spec.py status --json`, `tasks.md` DAG parsing, single-line parked decision resolution (`spec.py decide --resolve`), and non-blocking terminal execution (`terminal.create`) for `verify`, `check`, `push`, and `doctor --fix`.
+- **Built-in Orca installer & updater support**: `scripts/payload_contract.py`, `scripts/export_skill_package.py`, `install.sh`, `updater/update_release.py` (`spec-harness update`), and install parity verification now bundle `agent-plugin/orca`, auto-detect Orca (`INSTALL_HOSTS=orca`), install into `~/.local/share/spec-harness/orca-plugin`, and sync with the Orca CLI (`--approve-orca` / `ORCA_APPROVE=1`).
+
+### Fixed
+
+- **External linked worktree protection in `scripts/push.py`**: preserves non-Spec external linked worktrees (such as Orca workspaces) and their bound branches during `spec.py push` cleanup when the target branch is checked out elsewhere, and fails closed before switching branches inside an external worktree when the target branch is not checked out anywhere.
+
 ## [3.4.0] - 2026-12-09
 
 ### Added

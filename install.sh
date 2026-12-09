@@ -47,6 +47,10 @@ NO_HOOKS="${NO_HOOKS:-0}"
 FORCE_HOOKS="${FORCE_HOOKS:-0}"
 SPEC_NATIVE_PLUGIN="${SPEC_NATIVE_PLUGIN:-0}"
 PYTHON_BIN="${PYTHON_BIN:-}"
+ORCA_PLUGIN_DIR="${ORCA_PLUGIN_DIR:-$HOME/.local/share/spec-harness/orca-plugin}"
+ORCA_BIN="${ORCA_BIN:-}"
+ORCA_APPROVE="${ORCA_APPROVE:-0}"
+NO_ORCA_REGISTER="${NO_ORCA_REGISTER:-0}"
 
 # Hermes home resolution follows the Hermes agent's own lookup order:
 # HERMES_HOME wins, then Windows %LOCALAPPDATA%\hermes, then ~/.hermes.
@@ -217,6 +221,7 @@ host_label_for() {
     pi) printf '%s\n' "Pi" ;;
     zcode) printf '%s\n' "ZCode" ;;
     dsh) printf '%s\n' "DeepSeek Harness" ;;
+    orca) printf '%s\n' "Orca" ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
@@ -259,6 +264,7 @@ host_cli_for() {
     claude|codex|gemini|grok|opencode|openclaw|hermes|pi|zcode|dsh) printf '%s\n' "$1" ;;
     devin) printf '%s\n' "devin" ;;
     cursor) printf '%s\n' "cursor-agent" ;;
+    orca) printf '%s\n' "orca" ;;
     *) return 1 ;;
   esac
 }
@@ -283,6 +289,7 @@ host_dir_probe_root() {
     pi) printf '%s\n' "$HOME/.pi/agent" ;;
     zcode) printf '%s\n' "$HOME/.zcode" ;;
     dsh) printf '%s\n' "$HOME/.dsh" ;;
+    orca) printf '%s\n' "$HOME/.orca" ;;
     *) return 1 ;;
   esac
 }
@@ -293,6 +300,7 @@ host_marker_owned() {
   # skill target comes from CLAUDE_SKILLS_DIR directly.
   case "$1" in
     claude) target="$CLAUDE_SKILLS_DIR/$SKILL_NAME" ;;
+    orca) target="$ORCA_PLUGIN_DIR" ;;
     *) target="$(skill_dir_for "$1")/$SKILL_NAME" ;;
   esac
   # is_installer_owned succeeds for a non-existent target (nothing to
@@ -309,6 +317,9 @@ host_detected() {
   if root="$(host_dir_probe_root "$1")" && [ -d "$root" ]; then
     return 0
   fi
+  if [ "$1" = "orca" ] && [ -d "$HOME/Library/Application Support/Orca" ]; then
+    return 0
+  fi
   # Upgrade path: a skill target this installer owns keeps its host in the
   # set even when the CLI later left PATH and the root moved.
   host_marker_owned "$1"
@@ -320,7 +331,7 @@ resolve_default_hosts() {
   # commands via install_pi), but it stays in the auto-detect candidate set:
   # the documented contract installs any host with a CLI on PATH, an
   # existing default root, or an installer-owned marker.
-  for host in claude pi "${SKILL_ONLY_HOSTS[@]}"; do
+  for host in claude pi "${SKILL_ONLY_HOSTS[@]}" orca; do
     if host_detected "$host"; then
       hits="${hits}${sep}${host}"
       sep=","
@@ -350,7 +361,7 @@ host_enabled() {
     grok) tokens="grok grokbuild" ;;
     devin) tokens="devin devin-desktop" ;;
     cursor) tokens="cursor cursor-cli" ;;
-    claude-desktop|agents|gemini|opencode|openclaw|hermes|pi|zcode|dsh) tokens="$host" ;;
+    claude-desktop|agents|gemini|opencode|openclaw|hermes|pi|zcode|dsh|orca) tokens="$host" ;;
     *) return 1 ;;
   esac
   local IFS=' '
@@ -370,12 +381,12 @@ validate_hosts() {
   local host enabled=0
   for host in $INSTALL_HOSTS; do
     case "$host" in
-      all|agents|claude|claude-desktop|codex|codex-desktop|cursor|cursor-cli|desktop|devin|devin-desktop|gemini|grok|grokbuild|opencode|openclaw|hermes|pi|rpi|zcode|dsh) enabled=1 ;;
+      all|agents|claude|claude-desktop|codex|codex-desktop|cursor|cursor-cli|desktop|devin|devin-desktop|gemini|grok|grokbuild|opencode|openclaw|hermes|pi|rpi|zcode|dsh|orca) enabled=1 ;;
       "") ;;
       *) fail "unknown INSTALL_HOSTS entry: $host" ;;
     esac
   done
-  [ "$enabled" = "1" ] || fail "INSTALL_HOSTS must include a supported host: all, agents, claude, claude-desktop, codex, codex-desktop, cursor, cursor-cli, desktop, devin, devin-desktop, gemini, grok, grokbuild, opencode, openclaw, hermes, pi, rpi, zcode, or dsh"
+  [ "$enabled" = "1" ] || fail "INSTALL_HOSTS must include a supported host: all, agents, claude, claude-desktop, codex, codex-desktop, cursor, cursor-cli, desktop, devin, devin-desktop, gemini, grok, grokbuild, opencode, openclaw, hermes, pi, rpi, zcode, dsh, or orca"
 }
 
 validate_stage_profiles() {
@@ -487,6 +498,13 @@ for name in ("agents", "hooks", "references", "scripts", "updater"):
     path = source / name
     if path.is_dir():
         shutil.copytree(path, output / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+orca_src = source / "agent-plugin" / "orca"
+if orca_src.is_dir():
+    shutil.copytree(
+        orca_src,
+        output / "agent-plugin" / "orca",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", ".orca", "node_modules"),
+    )
 for name in (
     "build_release.py",
     "export_skill_package.py",
@@ -525,6 +543,7 @@ backup_namespace() {
     "$HOME/.hermes/skills") printf '%s\n' ".hermes-skills" ;;
     "$HOME/.pi/agent/skills") printf '%s\n' ".pi-agent-skills" ;;
     "$HOME/.local/bin") printf '%s\n' ".local-bin" ;;
+    "$HOME/.local/share/spec-harness") printf '%s\n' ".local-share-spec-harness" ;;
     "$HOME/.claude") printf '%s\n' ".claude-config" ;;
     *)
       abs_path "$parent" | sed 's#[^A-Za-z0-9._-]#_#g'
@@ -690,6 +709,7 @@ backup_existing() {
 copy_runtime() {
   local source_dir="$1"
   local target_dir="$2"
+  local version_dir="${3:-$source_dir}"
   local parent staging
   parent="$(dirname "$target_dir")"
   ensure_private_dir "$parent"
@@ -701,7 +721,7 @@ copy_runtime() {
     rm -rf -- "$staging"
     fail "could not stage runtime; previous installation untouched"
   fi
-  runtime_version="$("$PYTHON_BIN" "$source_dir/scripts/read_version.py" "$source_dir/pyproject.toml" 2>/dev/null || printf unknown)"
+  runtime_version="$("$PYTHON_BIN" "$version_dir/scripts/read_version.py" "$version_dir/pyproject.toml" 2>/dev/null || printf unknown)"
   write_file_from_stdin "$staging/.spec-skill-install" <<EOF_MARKER
 installed_by=spec/install.sh
 source=${PREPARED_SOURCE_DIR:-$source_dir}
@@ -862,6 +882,11 @@ preflight_targets() {
       ensure_replaceable "$dir/$SKILL_NAME"
     fi
   done
+  if host_enabled orca; then
+    require_allowed_root "Orca" "$ORCA_PLUGIN_DIR" "$HOME/.local/share/spec-harness/orca-plugin"
+    ensure_replaceable "$ORCA_PLUGIN_DIR"
+    [ -f "$runtime_dir/agent-plugin/orca/orca-plugin.json" ] || fail "missing Orca plugin payload in runtime"
+  fi
 }
 
 native_plugin_hooks_for() {
@@ -1078,6 +1103,122 @@ install_skill_only_host() {
   copy_runtime "$runtime_dir" "$target"
   write_install_manifest "$host" "$target"
   install_hooks_for "$host" "$runtime_dir" "$target"
+}
+
+resolve_orca_bin() {
+  local found real_home
+  if [ -n "${ORCA_BIN:-}" ] && [ -x "$ORCA_BIN" ]; then
+    printf '%s\n' "$ORCA_BIN"
+    return 0
+  fi
+  if found="$(command -v orca 2>/dev/null)" && [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  # Only fall back to the macOS app bundle when HOME is the real user home,
+  # keeping hermetic sandbox tests isolated from any host desktop daemon.
+  real_home="$("$PYTHON_BIN" -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
+  if [ -n "$real_home" ] && [ "$HOME" = "$real_home" ] && [ -x "/Applications/Orca.app/Contents/Resources/bin/orca" ]; then
+    printf '%s\n' "/Applications/Orca.app/Contents/Resources/bin/orca"
+    return 0
+  fi
+  return 1
+}
+
+orca_approval_fingerprint() {
+  "$PYTHON_BIN" -c '
+import json, sys
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+err = payload.get("error") or {}
+data = err.get("data") or payload.get("data") or {}
+fp = data.get("approvalFingerprint") or ""
+if fp:
+    print(fp)
+    raise SystemExit(0)
+raise SystemExit(1)
+' 2>/dev/null
+}
+
+sync_orca_plugin() {
+  local plugin_dir="$1"
+  local orca_bin list_out out rc fp approve_out approve_rc
+  if [ "${NO_ORCA_REGISTER:-0}" = "1" ]; then
+    log "Skipping Orca plugin CLI registration (NO_ORCA_REGISTER=1); staged at $plugin_dir"
+    return 0
+  fi
+  if ! orca_bin="$(resolve_orca_bin)"; then
+    log "Orca CLI not found; install the staged plugin in Orca with:"
+    log "  orca plugin install $plugin_dir"
+    return 0
+  fi
+  list_out="$("$orca_bin" plugin list 2>/dev/null || true)"
+  if printf '%s\n' "$list_out" | grep -Eq '^local\.spec-harness[[:space:]]' &&
+    ! printf '%s\n' "$list_out" | grep -E '^local\.spec-harness[[:space:]]' | grep -Eq '(^|[[:space:],])dev($|[[:space:],])'; then
+    rc=0
+    out="$("$orca_bin" plugin update local.spec-harness --json 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      log "Updated Orca plugin: local.spec-harness"
+    elif [ "$rc" -eq 3 ]; then
+      fp="$(printf '%s' "$out" | orca_approval_fingerprint || true)"
+      if [ "${ORCA_APPROVE:-0}" = "1" ] && [ -n "$fp" ]; then
+        approve_rc=0
+        approve_out="$("$orca_bin" plugin update local.spec-harness --approve "$fp" --json 2>&1)" || approve_rc=$?
+        if [ "$approve_rc" -eq 0 ]; then
+          log "Updated and approved Orca plugin: local.spec-harness"
+        else
+          log "Orca plugin update approval failed ($approve_out); run manually:"
+          log "  $orca_bin plugin update local.spec-harness --approve $fp"
+        fi
+      elif [ -n "$fp" ]; then
+        log "Orca plugin update requires approval. Run:"
+        log "  $orca_bin plugin update local.spec-harness --approve $fp"
+      else
+        log "Orca plugin update requires approval; run: $orca_bin plugin update local.spec-harness"
+      fi
+    else
+      log "Orca plugin staged at $plugin_dir; sync when Orca is running:"
+      log "  $orca_bin plugin update local.spec-harness"
+    fi
+    return 0
+  fi
+
+  rc=0
+  out="$("$orca_bin" plugin install "$plugin_dir" --json 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    log "Registered Orca plugin: local.spec-harness"
+  elif [ "$rc" -eq 3 ]; then
+    fp="$(printf '%s' "$out" | orca_approval_fingerprint || true)"
+    if [ "${ORCA_APPROVE:-0}" = "1" ] && [ -n "$fp" ]; then
+      approve_rc=0
+      approve_out="$("$orca_bin" plugin install "$plugin_dir" --approve "$fp" --json 2>&1)" || approve_rc=$?
+      if [ "$approve_rc" -eq 0 ]; then
+        log "Registered and approved Orca plugin: local.spec-harness"
+      else
+        log "Orca plugin approval failed ($approve_out); run manually:"
+        log "  $orca_bin plugin install $plugin_dir --approve $fp"
+      fi
+    elif [ -n "$fp" ]; then
+      log "Orca plugin staged at $plugin_dir. Approve in Orca with:"
+      log "  $orca_bin plugin install $plugin_dir --approve $fp"
+    else
+      log "Orca plugin staged at $plugin_dir; approve with: $orca_bin plugin install $plugin_dir"
+    fi
+  else
+    log "Orca plugin staged at $plugin_dir; install in Orca when running:"
+    log "  $orca_bin plugin install $plugin_dir"
+  fi
+}
+
+install_orca() {
+  local runtime_dir="$1"
+  local src="$runtime_dir/agent-plugin/orca"
+  log "Installing Orca plugin to $ORCA_PLUGIN_DIR"
+  copy_runtime "$src" "$ORCA_PLUGIN_DIR" "$runtime_dir"
+  write_install_manifest "orca" "$ORCA_PLUGIN_DIR"
+  sync_orca_plugin "$ORCA_PLUGIN_DIR"
 }
 
 install_update_launcher() {
@@ -1314,6 +1455,20 @@ dry_run_report() {
       printf 'would refuse user-owned skill (set FORCE=1 to back it up and replace): %s (%s)\n' "$(host_label_for "$host")" "$target"
     fi
   done
+  if host_enabled orca; then
+    target="$ORCA_PLUGIN_DIR"
+    if [ -L "$target" ]; then
+      printf 'would refuse symlink target: Orca (%s)\n' "$target"
+    elif ! target_exists "$target"; then
+      printf 'would install Orca plugin: %s\n' "$target"
+    elif is_installer_owned "$target"; then
+      printf 'would upgrade Orca plugin in place: %s\n' "$target"
+    elif [ "$FORCE" = "1" ]; then
+      printf 'would back up and replace user Orca plugin: Orca (%s)\n' "$target"
+    else
+      printf 'would refuse user-owned Orca plugin (set FORCE=1 to back it up and replace): Orca (%s)\n' "$target"
+    fi
+  fi
 }
 
 parse_args() {
@@ -1321,8 +1476,9 @@ parse_args() {
     case "$1" in
       --no-hooks) NO_HOOKS=1 ;;
       --force-hooks) FORCE_HOOKS=1 ;;
+      --approve-orca) ORCA_APPROVE=1 ;;
       -h|--help)
-        log "Usage: bash install.sh [--no-hooks] [--force-hooks]"
+        log "Usage: bash install.sh [--no-hooks] [--force-hooks] [--approve-orca]"
         exit 0
         ;;
       *) fail "unknown option: $1" ;;
@@ -1397,6 +1553,9 @@ main() {
     fi
     install_skill_only_host "$host" "$runtime_dir"
   done
+  if host_enabled orca; then
+    install_orca "$runtime_dir"
+  fi
   install_update_launcher "$runtime_dir"
 
   log ""
@@ -1414,6 +1573,9 @@ main() {
     log "  $PYTHON_BIN $(skill_dir_for "$host")/$SKILL_NAME/scripts/spec.py doctor"
     log "  $(host_label_for "$host"): $(host_trigger_hint "$host")"
   done
+  if host_enabled orca; then
+    log "  Orca plugin: $ORCA_PLUGIN_DIR (open Spec Harness in Orca's right sidebar)"
+  fi
 
   # AGENTS.md is also read by Codex, OpenCode, Gemini CLI, and other hosts at
   # the same instruction layer as SKILL.md. This is advisory only.

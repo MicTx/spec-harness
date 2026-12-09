@@ -47,6 +47,7 @@ bash install.sh
 | Pi / ZCode / Devin | `pi` / `zcode` / `devin` |
 | DeepSeek Harness / Cursor | `dsh` / `cursor` |
 | 通用 Agent 宿主（共享技能目录 `.agents/skills`） | `agents` |
+| Orca 桌面插件（自动安装到 `~/.local/share/spec-harness/orca-plugin` 并接入 `spec-harness update`） | `orca` |
 
 ## 更新
 

@@ -119,6 +119,9 @@ def test_export_end_to_end():
         assert (output / "agents" / "openai.yaml").exists()
         assert (output / "references" / "format.md").exists()
         assert (output / "hooks" / "spec-hook.sh").exists()
+        assert (output / "agent-plugin" / "orca" / "orca-plugin.json").is_file()
+        assert (output / "agent-plugin" / "orca" / "src" / "worker.ts").is_file()
+        assert not any(output.rglob(".orca")), ".orca leaked into export"
         assert not (output / "hooks" / "pre-commit").exists()
         assert not (output / "hooks" / "pre-push").exists()
         assert (output / "scripts" / "package.py").exists()

@@ -57,6 +57,10 @@ def _branch_entries(worktrees: list[dict], branch: str) -> list[dict]:
     return [entry for entry in worktrees if entry["branch"] == wanted]
 
 
+def _is_spec_worktree(worktrees: list[dict], path: Path) -> bool:
+    return bool(worktrees) and path.resolve().parent == (worktrees[0]["path"] / ".spec" / "worktrees").resolve()
+
+
 def _delivery_topology(root: Path, worktrees: list[dict], branch: str, target: str) -> tuple[Path, Path | None, Path]:
     def single_entry(name: str, role: str) -> list[dict]:
         entries = _branch_entries(worktrees, name)
@@ -74,6 +78,16 @@ def _delivery_topology(root: Path, worktrees: list[dict], branch: str, target: s
         raise ValueError(f"delivery must run from the bound worktree {delivery}; current worktree is {current}")
     target_entries = single_entry(target, "target")
     target_worktree = target_entries[0]["path"] if target_entries else None
+    if (
+        target_worktree is None
+        and delivery.resolve() != worktrees[0]["path"].resolve()
+        and not _is_spec_worktree(worktrees, delivery)
+    ):
+        raise HandoffBlocked(
+            "external-worktree",
+            f"cannot switch external worktree {delivery} to {target}; "
+            f"check out {target} in {worktrees[0]['path']} first",
+        )
     if target_worktree is not None:
         dirty = [
             p
@@ -90,10 +104,14 @@ def _delivery_topology(root: Path, worktrees: list[dict], branch: str, target: s
 
 
 def _remove_linked_worktrees(root: Path, branch: str) -> list[dict]:
-    current = gitx.toplevel(root)
+    current, worktrees = gitx.toplevel(root), _worktrees(root)
     removed = []
-    for path in [e["path"] for e in _branch_entries(_worktrees(root), branch)]:
+    for path in [e["path"] for e in _branch_entries(worktrees, branch)]:
         if current is not None and path.resolve() == current:
+            continue
+        if not _is_spec_worktree(worktrees, path):
+            msg = "external worktree kept; clean up manually"
+            removed.append({"path": str(path), "removed": False, "warning": msg})
             continue
         if gitx.dirty_paths(path, exclude=()):
             removed.append({"path": str(path), "removed": False, "warning": "worktree has uncommitted changes"})
