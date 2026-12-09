@@ -18,4 +18,4 @@ def test_runtime_scripts_fit_budget():
     paths = [path for path in (ROOT / "scripts").glob("*.py") if path.name not in SCRIPT_BLACKLIST]
     paths.extend((ROOT / "hooks").glob("*.py"))
     lines = sum(len(path.read_text(encoding="utf-8").splitlines()) for path in paths)
-    assert lines <= 6500
+    assert lines <= 7800

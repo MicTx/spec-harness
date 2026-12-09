@@ -15,7 +15,7 @@ import route
 # isort: off
 from package import append_run, apply_slice, checkpoint_commit, checkpoint_paths, checkpoint_receipt
 from package import collect_slice, dependency_errors, failure_signature, frozen_commands, now, package_baseline
-from package import path_matches, render_task_marks, require_execution_started, runs, stage_slice_tree
+from package import path_matches, product_path, render_task_marks, require_execution_started, runs, stage_slice_tree
 from package import subprocess_output, task_records, topological_tasks, tree_fingerprint, verify_groups
 
 # isort: on
@@ -176,7 +176,11 @@ def run_tasks(root: Path, slug: str, selected: list[str] | None = None, *, from_
             head = gitx.head(root)
             slice_ops: dict | None = None
             if from_source:
-                if dirty := [p for p in gitx.dirty_paths(root) if any(path_matches(p, g) for g in task.globs)]:
+                if dirty := [
+                    p
+                    for p in gitx.dirty_paths(root, exclude=())
+                    if product_path(os.fsencode(p)) and any(path_matches(p, g) for g in task.globs)
+                ]:
                     raise ValueError(
                         "package checkout has uncommitted changes inside task boundary: " + ", ".join(dirty[:5])
                     )

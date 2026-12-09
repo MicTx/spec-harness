@@ -151,7 +151,7 @@ resolve_python() {
 # CORE_STAGES remains an empty compatibility alias for profile validation.
 USER_STAGES=()
 CORE_STAGES=()
-RETIRED_STAGES=(plan run repair check push doctor goal autoplan autorun update status organize assemble combat marshal new done)
+RETIRED_STAGES=(plan run repair check push doctor learn goal autoplan autorun update status organize assemble combat marshal new done)
 
 cleanup_temp() {
   if [ "$KEEP_TEMP" = "1" ]; then

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-INTENTS = ("plan", "run", "repair", "check", "push", "doctor")
+INTENTS = ("plan", "run", "repair", "check", "push", "doctor", "learn")
 
 
 def test_installer_collapses_stage_commands_to_single_spec_entry():

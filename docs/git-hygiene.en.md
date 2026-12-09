@@ -11,7 +11,7 @@ This guide answers two operational questions:
 
 | Category | Paths | Policy | Purpose |
 | --- | --- | --- | --- |
-| **Always tracked (source contracts)** | `.spec/architecture/` | Committed to Git | Architecture layer contracts and baselines are source code; `spec.py purge` never untracks them |
+| **Always tracked (source contracts & shared skills)** | `.spec/architecture/`, `.spec/skills/` | Committed to Git | Architecture contracts and `/spec learn` business skills are shared repository knowledge; `spec.py purge` never untracks them |
 | **Always local (runtime ephemera)** | `.spec/worktrees/`, `.spec/cache/`, `.spec/specs/*/state.json`, `.git/spec-freezes/` | **Never committed**; harness writes `.git/info/exclude` automatically | Isolated worktrees, archive branch index cache, hook session snapshots, and freeze sentinels; prevents dirty status and accidental nested gitlink commits |
 | **Team policy choice (evidence & local config)** | `.spec/specs/` (including `archive/`), `.spec/charter.md`, `.spec/plans/`, `.spec/docs/`, `.spec/artifacts/` | Choose **Tracked mode** (default) or **Local-only mode** (`spec.py purge` / `.gitignore`) | Controls whether task packages and archives are shared in Git |
 
@@ -45,12 +45,12 @@ Use when your team commits task packages and delivery archives, and only wants r
 /.spec/lessons.md
 ```
 
-### Template B: Local-Only Evidence Mode (Track Source & `.spec/architecture/` Only)
+### Template B: Local-Only Evidence Mode (Track Source, `.spec/architecture/`, and `.spec/skills/` Only)
 
-Use when commits should carry only product code and architecture contracts while packages and archives remain machine-local:
+Use when commits should carry only product code, architecture contracts, and shared skills while packages and archives remain machine-local:
 
 ```gitignore
-# Spec Harness local evidence (architecture contracts stay tracked)
+# Spec Harness local evidence (architecture contracts & skills stay tracked)
 /.spec/specs/
 /.spec/docs/
 /.spec/plans/

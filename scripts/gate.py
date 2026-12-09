@@ -12,7 +12,7 @@ import local_evidence
 from package import append_run, candidate_product_tree, changed_paths, criteria, dependency_errors, extract_branch
 from package import foreign_index_paths, frozen_commands as freeze_errors, latest_gate, now, package_baseline
 from package import package_kind, package_review_required, parse_tasks, path_matches, pending_parked, product_delta
-from package import read_package, record_digest, refresh_product_tree, runs, task_records  # isort: skip
+from package import product_path, read_package, record_digest, refresh_product_tree, runs, task_records  # isort: skip
 from package import tree_fingerprint, verify_groups  # isort: skip
 # isort: on
 
@@ -21,8 +21,7 @@ def _outside(paths, patterns) -> list[str]:
     return [
         path
         for path in paths
-        if (not path.startswith(".spec/") or path.startswith(".spec/architecture/"))
-        and not any(path_matches(path, pattern) for pattern in patterns)
+        if product_path(os.fsencode(path)) and not any(path_matches(path, pattern) for pattern in patterns)
     ]
 
 
@@ -138,7 +137,7 @@ def _git_findings(root: Path, slug: str, baseline: dict, records: list) -> list[
     committed = gitx.git(root, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", text=False).stdout
     outside = _outside((os.fsdecode(raw) for raw in committed.split(b"\0") if raw), patterns)
     staged = foreign_index_paths(root, (*patterns, f".spec/specs/{slug}"), local=local_evidence.is_local(root))
-    residual = [path for path in _outside(gitx.dirty_paths(root), patterns) if path not in staged]
+    residual = [path for path in _outside(gitx.dirty_paths(root, exclude=()), patterns) if path not in staged]
     groups = (
         ("commit", outside, "changed path", "isolate-change", "block"),
         ("index", staged, "staged path", "isolate-change", "block"),

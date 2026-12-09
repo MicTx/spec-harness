@@ -271,3 +271,34 @@ def test_prune_quick_exclude_removes_only_active_rule(tmp_path):
     after = exclude.read_text(encoding="utf-8").splitlines()
     assert f"/.spec/specs/{slug}/" not in after
     assert f"/.spec/specs/archive/{slug}/" in after
+
+
+def test_purge_and_gitignore_preserve_tracked_skills(tmp_path):
+    import package
+
+    repo(tmp_path)
+    repo_gitignore = Path(__file__).resolve().parents[1] / ".gitignore"
+    (tmp_path / ".gitignore").write_text(repo_gitignore.read_text(encoding="utf-8"), encoding="utf-8")
+    skill = tmp_path / ".spec" / "skills" / "demo-workflow" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: demo-workflow\ndescription: demo\n---\n\n# Demo\n", encoding="utf-8")
+    make_package(tmp_path)
+    _commit_all(tmp_path)
+
+    assert package.product_path(b".spec/skills/demo-workflow/SKILL.md") is True
+    assert (
+        subprocess.run(["git", "check-ignore", "-q", ".spec/skills/demo-workflow/SKILL.md"], cwd=tmp_path).returncode
+        == 1
+    )
+
+    res = cli(tmp_path, "purge")
+    assert res.returncode == 0, res.stderr
+    assert _tracked(tmp_path) == []
+    assert _git(tmp_path, "ls-files", "--", ".spec/skills").stdout.splitlines() == [
+        ".spec/skills/demo-workflow/SKILL.md"
+    ]
+    assert (
+        subprocess.run(["git", "check-ignore", "-q", ".spec/skills/demo-workflow/SKILL.md"], cwd=tmp_path).returncode
+        == 1
+    )
+    assert skill.is_file()

@@ -230,7 +230,9 @@ _SNAPSHOT_CONFIG = (
 
 
 def product_path(name: bytes) -> bool:
-    return name.startswith(b".spec/architecture/") or not (name == b".spec" or name.startswith(b".spec/"))
+    return name.startswith((b".spec/architecture/", b".spec/skills/")) or not (
+        name == b".spec" or name.startswith(b".spec/")
+    )
 
 
 def _index_paths(root: Path, env: dict, *args: str) -> list[bytes]:
@@ -380,10 +382,10 @@ def revision_summary(root: Path, slug: str) -> dict:
     files = []
     for line in gitx.git(root, "diff", "--name-status", base, check=False).stdout.splitlines():
         parts = line.split("\t")
-        if not parts[-1].startswith(".spec/"):
+        if product_path(os.fsencode(parts[-1])):
             files.append({"status": parts[0], "path": parts[-1]})
     for path in gitx.git(root, "ls-files", "--others", "--exclude-standard").stdout.splitlines():
-        if path.strip() and not path.startswith(".spec/"):
+        if path.strip() and product_path(os.fsencode(path)):
             files.append({"status": "??", "path": path})
     files.sort(key=lambda item: item["path"])
     baseline = package_baseline(package)

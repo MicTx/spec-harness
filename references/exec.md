@@ -35,3 +35,7 @@ Use `spec.py decide --resolve P1 --choice resolve --by 'user <reference>' '<deci
 ## Failure Ladder
 
 Each rung is an invitation to diverge: start with the smallest fix, use a minimal reproduction for the repeat, then compare last green and try another approach. The signature includes the exit status (a timeout is distinct from a command returning 124), and discounts common runner metadata such as pytest timings and temporary run roots. A fourth matching failure, or an eighth failed verify since the last unblock, blocks the card with `[!]`; continue independent work. Recover with `spec.py unblock <task-id> --reason '<new evidence>'`, then run `spec.py verify <task-id>` to re-verify that task.
+
+## Learning
+
+`/spec learn [topic]` distills `.spec/skills/<name>/SKILL.md` (Git-tracked): run `spec.py learn harvest --json`, synthesize the 5 first-principles sections, and land via `spec.py learn apply --from <file>` (or `apply` offline).

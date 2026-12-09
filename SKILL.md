@@ -8,15 +8,15 @@ description: >-
 
 # Spec Workflow
 
-Update a stable install: `spec-harness update` (`--check` to inspect; fallback: `~/.local/bin/spec-harness`). It installs releases, not `main`.
+Update stable install: `spec-harness update` (`--check`, fallback `~/.local/bin/spec-harness`; releases only).
 
-A v3 package stores `spec.md`, `tasks.md`, and `runs.jsonl` under `.spec/specs/YYYY-MM-DD_slug/`. Run the CLI via `python3 <skill-dir>/scripts/spec.py` (or `python3 scripts/spec.py` in-repo); add `--json` for machine output.
+v3 packages store `spec.md`, `tasks.md`, and `runs.jsonl` under `.spec/specs/YYYY-MM-DD_slug/`. CLI: `python3 <skill-dir>/scripts/spec.py` (or `scripts/spec.py` in-repo; `--json` for structured output).
 
 ## Two Phases
 
-`/spec` routes an unbound goal to `plan` (or the [two-call quick path](references/exec.md) for a small reversible goal on a clean checkout), an unfrozen bound package to `update`, and a frozen bound package to execution. Plan backward from failure, then `plan-go`.
+`/spec` routes an unbound goal to `plan` (or the [two-call quick path](references/exec.md) for small reversible goals on a clean checkout), an unfrozen bound package to `update`, and a frozen bound package to execution. Plan backward from failure, then `plan-go`.
 
-No session brief: run `python3 <skill-dir>/scripts/spec.py next`. On fresh failure evidence, replan within the frozen goal and acceptance. Stop uses verified checkpoints and unseen blockers (or `reset_recommended` churn handoff to a fresh session); see [recovery](references/exec.md#delivery-recovery). When `next` shows `Parallel:` (2+ tasks), fan out via host subagents/worktrees (`next --task <id>`) and land with `verify <id> --from <dir|rev>`; solo hosts run serially.
+No session brief: run `spec.py next`. On fresh failure evidence, replan within frozen goal/acceptance. Stop uses verified checkpoints and unseen blockers (or `reset_recommended` handoff to a fresh session); see [recovery](references/exec.md#delivery-recovery). If `next` shows `Parallel:`, fan out via subagents/worktrees (`next --task <id>`) and land with `verify <id> --from <dir|rev>`; solo hosts run serially.
 
 ## Autonomy Contract
 
@@ -45,5 +45,6 @@ The user is the last resort, not the first; climb the ladder: resolve from repos
 | `/spec doctor` | Check or repair runtime, session hooks, legacy Git hooks, and hygiene |
 | `/spec status` | Read-only `spec.py status`: next action, archive, and counts |
 | `/spec purge` | `spec.py purge`: unstage `.spec` records, keep local files |
+| `/spec learn [topic]` | Harvest repo, Git & host sessions into `.spec/skills` |
 
 Planning: [plan](references/plan.md). Execution: [exec](references/exec.md). Format: [format](references/format.md). Philosophy: [philosophy](references/philosophy.md). Git: [git](references/git.md).

@@ -4,6 +4,14 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.4.0] - 2026-12-09
+
+### Added
+
+- **Hybrid first-principles `/spec learn` mechanism (`spec.py learn <harvest|apply|status|validate>`)**: deterministically harvests signals across Spec packages, Git history and co-change clusters, and repository-linked agent sessions (Claude Code, Codex, Pi, Gemini CLI, Antigravity, Zcode, and DeepSeek Harness) with zero external LLM API keys, bounded streaming, noise collapsing, and secret/path redaction.
+- **Git-tracked `.spec/skills/<skill-name>/SKILL.md` distillation & incremental merge**: distills operational experience into five first-principles sections (Chain of Thought, Business Workflow, Rules & Invariants, Problem-Solving Playbook, and Viable Paths & Tradeoffs) without raw transcript dumping, preserving custom headings and nested `<!-- spec-learn:preserve:start/end -->` blocks across updates.
+- **Tracked skill boundary governance & bilingual guides**: classifies `.spec/skills/` alongside `.spec/architecture/` as Git-tracked product paths across `package.py`, `plan.py`, `evidence.py`, and `gate.py` while keeping `spec.py purge` scoped to local transient records, raises the unified runtime LOC ceiling to `7800`, and adds bilingual documentation in [docs/learn.md](docs/learn.md) and [docs/learn.zh.md](docs/learn.zh.md) plus [ADR 0009](docs/adr/0009-agent-learn-mechanism.md).
+
 ## [3.3.0] - 2026-12-02
 
 ### Added

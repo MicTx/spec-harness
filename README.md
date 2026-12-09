@@ -83,10 +83,11 @@ spec-harness --version        # 查看各宿主已安装版本
 | `/spec doctor` | 检查并修复运行时、宿主 hook、旧版 Git hook 与仓库卫生（残留 worktree/忽略规则/freeze） |
 | `/spec status` | 只读状态报告：下一步、最近交付与包数量；未绑定包的分支也能回答 |
 | `/spec purge` | `spec.py purge`：证据记录退出 Git 索引，原文件留本地；`--check` 仅预览 |
+| `/spec learn [主题]` | 从任务包、Git 记录与宿主会话按第一性原理归集并更新 `.spec/skills/` 业务级 skill（[学习指南](docs/learn.zh.md)） |
 
 Codex/ZCode 可写 `$spec`。小修、只读调查和一次性实验不必建包。
 
-运行态临时文件（`.spec/worktrees/`、`.spec/cache/`、`.spec/specs/*/state.json`）由 Harness 自动写入 `.git/info/exclude`，绝不自动修改项目 `.gitignore`；闭包后自动清扫与两套 `.gitignore` 模板详见[闭包卫生与 `.gitignore` 指南](docs/git-hygiene.md)。`python3 scripts/spec.py purge` 将 `.spec` 的任务包、规划、运行日志和历史记录切为本地证据，保留 `.spec/architecture` 源码契约。共享 Git exclude 覆盖 linked worktree；本仓库的 `.gitignore` 同时让新克隆继承规则。原文件字节保持不变，命令不提交、不推送，也不改写旧提交历史。后续 `verify` / `done` 只提交源码，本地归档在 worktree 清理前保存到主工作树。新克隆没有本机历史证据：历史专项审计显式跳过，新交付仍须通过完整证据门禁。
+运行态临时文件（`.spec/worktrees/`、`.spec/cache/`、`.spec/specs/*/state.json`）由 Harness 自动写入 `.git/info/exclude`，绝不自动修改项目 `.gitignore`；闭包后自动清扫与两套 `.gitignore` 模板详见[闭包卫生与 `.gitignore` 指南](docs/git-hygiene.md)。`python3 scripts/spec.py purge` 将 `.spec` 的任务包、规划、运行日志和历史记录切为本地证据，保留 `.spec/architecture` 源码契约与 `.spec/skills` 共享技能。共享 Git exclude 覆盖 linked worktree；本仓库的 `.gitignore` 同时让新克隆继承规则。原文件字节保持不变，命令不提交、不推送，也不改写旧提交历史。后续 `verify` / `done` 只提交源码，本地归档在 worktree 清理前保存到主工作树。新克隆没有本机历史证据：历史专项审计显式跳过，新交付仍须通过完整证据门禁。
 
 ## 运行时载荷
 

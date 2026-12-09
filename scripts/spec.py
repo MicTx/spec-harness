@@ -33,7 +33,7 @@ def parser() -> argparse.ArgumentParser:
     cmds = result.add_subparsers(dest="command", required=True)
     names = (
         "next status list diff done push plan-go plan-lint quick "
-        "plan-amend verify decide unblock check review purge doctor"
+        "plan-amend verify decide unblock check review purge doctor learn"
     )
     subs = {n: cmds.add_parser(n, parents=[inherited]) for n in names.split()}
     subs["next"].add_argument("--task")
@@ -71,6 +71,21 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--fail", dest="verdict", action="store_const", const="fail")
     rev.add_argument("--by", default="")
     rev.add_argument("summary", nargs="?")
+    learn_sub = subs["learn"].add_subparsers(dest="learn_action", required=True)
+    l_actions = {n: learn_sub.add_parser(n, parents=[inherited]) for n in ("harvest", "apply", "status", "validate")}
+    for name in ("harvest", "apply"):
+        l_actions[name].add_argument("--topic", default="")
+        l_actions[name].add_argument("--skill", default="")
+        l_actions[name].add_argument("--home")
+        l_actions[name].add_argument("--session-dir", action="append", default=[])
+        l_actions[name].add_argument("--no-host-sessions", action="store_true")
+        l_actions[name].add_argument("--max-commits", type=int, default=200)
+        l_actions[name].add_argument("--max-sessions", type=int, default=30)
+    l_actions["harvest"].add_argument("--out")
+    l_actions["apply"].add_argument("--from", dest="from_source")
+    l_actions["apply"].add_argument("--dry-run", action="store_true")
+    l_actions["apply"].add_argument("--replace-description", action="store_true")
+    l_actions["validate"].add_argument("--skill", default="")
     return result
 
 
@@ -236,9 +251,36 @@ def emit(args: argparse.Namespace, result: dict) -> None:
                 print(block)
     elif "verdict" in result:
         print(f"{result['slug']}: review {result['verdict']} ({result['product_tree'][:12]}) by {result['by']}")
+    elif args.command == "learn":
+        _emit_learn(args, result)
     else:
         status = "ready" if result.get("ready", result.get("passed", True)) else "blocked"
         print(f"{result.get('slug') or args.command}: {status}")
+
+
+def _emit_learn(args: argparse.Namespace, result: dict) -> None:
+    action = getattr(args, "learn_action", "")
+    if action == "harvest":
+        clusters = result.get("clusters", [])
+        names = ", ".join(c.get("skill_name", c.get("id", "")) for c in clusters[:5]) or "none"
+        out = f" -> {result['out']}" if result.get("out") else ""
+        print(f"learn harvest: {len(clusters)} cluster(s) ({names}), {len(result.get('warnings', []))} warning(s){out}")
+    elif action == "apply":
+        skill = result.get("skill") or result.get("skill_name") or "skill"
+        state = "dry-run" if result.get("dry_run") else result.get("status", "applied")
+        print(f"learn apply: {skill} ({state}) -> {result.get('path', '')}")
+    elif action == "status":
+        skills = result.get("skills", [])
+        if not skills:
+            print("learn status: no skills in .spec/skills")
+        else:
+            for item in skills:
+                print(f"{item.get('name', '?')}: {item.get('path', '')}")
+    elif action == "validate":
+        passed = result.get("passed", result.get("valid", True))
+        print(f"learn validate: {'passed' if passed else 'blocked'}")
+        for err in result.get("errors", []):
+            print(f"  - {err}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -250,6 +292,16 @@ def main(argv: list[str] | None = None) -> int:
             return doctor.main(
                 ["--root", args.root] + (["--fix"] if args.fix else []) + [a for h in args.host for a in ("--host", h)]
             )
+        if args.command == "learn":
+            import learn
+
+            if getattr(args, "from_source", None) is not None and not hasattr(args, "from"):
+                setattr(args, "from", args.from_source)
+            if hasattr(args, "learn_action") and not hasattr(args, "action"):
+                args.action = args.learn_action
+            result = learn.run_cli(args)
+            emit(args, result)
+            return 0 if result.get("ready", result.get("passed", result.get("valid", True))) else 1
         if args.command in {"purge", "quick"}:
             if (root := gitx.toplevel(Path(args.root))) is None:
                 raise ValueError(f"{args.command} requires a Git checkout")

@@ -11,7 +11,7 @@
 
 | 类别 | 路径 | 归属与策略 | 说明 |
 | --- | --- | --- | --- |
-| **始终入库（源码契约）** | `.spec/architecture/` | 纳入 Git 追踪 | 模块分层与契约基线属于源码本身，`spec.py purge` 也不会移除 |
+| **始终入库（源码契约与共享技能）** | `.spec/architecture/`、`.spec/skills/` | 纳入 Git 追踪 | 模块分层/契约基线与 `/spec learn` 归集的业务级 skill 属于项目共享知识，`spec.py purge` 不会移除 |
 | **始终本地（运行态临时产物）** | `.spec/worktrees/`、`.spec/cache/`、`.spec/specs/*/state.json`、`.git/spec-freezes/` | **永不提交**；Harness 自动写入 `.git/info/exclude` | 隔离工作树、归档索引缓存、Hook 会话快照和冻结哨兵；避免 `git status` 误报或误提交嵌套 gitlink |
 | **团队可选（任务证据与个人配置）** | `.spec/specs/`（含 `archive/`）、`.spec/charter.md`、`.spec/plans/`、`.spec/docs/`、`.spec/artifacts/` | 团队二选一：**追踪模式**（默认）或 **本地证据模式**（`spec.py purge` / `.gitignore`） | 决定任务包与归档是否随仓库共享 |
 
@@ -45,12 +45,12 @@ Spec Harness **绝不自动修改项目根目录的 `.gitignore`**。自动改�
 /.spec/lessons.md
 ```
 
-### 模板 B：本地证据模式（只入库源码与 `.spec/architecture/`）
+### 模板 B：本地证据模式（只入库源码、`.spec/architecture/` 与 `.spec/skills/`）
 
-适合只向远端提交业务代码、所有任务包与归档留在开发机本地的仓库：
+适合只向远端提交业务代码与共享知识、所有任务包与归档留在开发机本地的仓库：
 
 ```gitignore
-# Spec Harness local evidence (architecture contracts stay tracked)
+# Spec Harness local evidence (architecture contracts & skills stay tracked)
 /.spec/specs/
 /.spec/docs/
 /.spec/plans/

@@ -19,8 +19,8 @@ from local_evidence import ensure_runtime_ignores, ignore_package, prune_quick_e
 from package import SLUG_RE, TASK_RE, amend_authorized, append_run, boundaries_overlap, criteria, dependency_errors
 from package import extract_branch, foreign_index_paths, frozen_charter, goal_fingerprint, now, package_baseline
 from package import package_dir, package_kind, package_review_required, parse_charter, parse_forks, parse_tasks
-from package import path_matches, primary_root, read_package, repair_origin, require_execution_started, runs
-from package import scope_patterns, seal_freeze, section, specs_root, staged_product_tree, tree_fingerprint
+from package import path_matches, primary_root, product_path, read_package, repair_origin, require_execution_started
+from package import runs, scope_patterns, seal_freeze, section, specs_root, staged_product_tree, tree_fingerprint
 
 # isort: on
 from runtime_budget import project_verify_timeout
@@ -457,7 +457,7 @@ def go(root: Path, slug: str, *, quick: bool = False) -> dict:
         evidence_kernel=1,
         branch=branch,
         head=gitx.head(root),
-        dirty=gitx.dirty_paths(root, exclude=(".spec/",)),
+        dirty=[p for p in gitx.dirty_paths(root, exclude=()) if product_path(os.fsencode(p))],
         task_ids=[t.id for t in cards],
         task_boundaries={t.id: list(t.globs) for t in cards},
         task_depends={t.id: list(t.depends_on) for t in cards},

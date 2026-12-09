@@ -24,6 +24,8 @@
 - [Post-closure hygiene & `.gitignore` (English)](git-hygiene.en.md): automatic cleanup matrix, three-layer ignore model, and `.gitignore` templates.
 - [多智能体并行执行（中文）](multi-agent.zh.md)：用 `parallel_wave`、`next --task` 与 `verify --from` 协同 `/swarm`、`/teamwork` 或 worktree 并发落地。
 - [Multi-agent parallel execution (English)](multi-agent.md): coordinate `/swarm`, `/teamwork`, or worktrees via `parallel_wave`, `next --task`, and `verify --from`.
+- [技能自学习与归集（中文）](learn.zh.md)：用 `/spec learn` 从任务包、Git 记录和宿主会话中按第一性原理归集 `.spec/skills` 业务级 skill。
+- [Agent skill learning (English)](learn.md): harvest packages, Git history, and host sessions into `.spec/skills` via `/spec learn`.
 - 根目录 [README（中文）](../README.md)：安装、宿主选择与导出运行时包。
 - Root [README (English)](../README-en.md): installation, host selection, runtime export, and regression commands.
 
@@ -33,7 +35,7 @@
 - [发布与升级](../RELEASE.md)：如何选择稳定发布包或源码，校验、升级和回滚。
 - [Security](../SECURITY.md)：漏洞报告。
 - [Support](../SUPPORT.md)：安装或运行失败时应提供哪些信息。
-- 架构决策记录（ADR，`adr/` 目录）：[会话生成与窗口生命周期](adr/0001-terminal-spawn-window-lifecycle.md)、[阶段契约拆分](adr/0002-stage-contracts-by-file.md)、[推送门禁归属区间](adr/0003-push-gate-attribution-and-inflight-split.md)、[Adapt SDD workflow semantics](adr/0004-adapt-sdd-workflow-semantics.md)、[External facts in package planning](adr/0005-external-facts.md)、[Evidence-based correction stopping](adr/0006-evidence-based-correction-stopping.md)、[Bash write coverage gap](adr/0007-bash-write-gap.md)、[两相自治运行时](adr/0008-two-phase-autonomous-runtime.md)；不进运行时导出树。
+- 架构决策记录（ADR，`adr/` 目录）：[会话生成与窗口生命周期](adr/0001-terminal-spawn-window-lifecycle.md)、[阶段契约拆分](adr/0002-stage-contracts-by-file.md)、[推送门禁归属区间](adr/0003-push-gate-attribution-and-inflight-split.md)、[Adapt SDD workflow semantics](adr/0004-adapt-sdd-workflow-semantics.md)、[External facts in package planning](adr/0005-external-facts.md)、[Evidence-based correction stopping](adr/0006-evidence-based-correction-stopping.md)、[Bash write coverage gap](adr/0007-bash-write-gap.md)、[两相自治运行时](adr/0008-two-phase-autonomous-runtime.md)、[Agent Learn 机制](adr/0009-agent-learn-mechanism.md)；不进运行时导出树。
 
 ## 入口归类
 

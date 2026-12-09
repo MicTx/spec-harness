@@ -20,7 +20,7 @@ def test_runtime_removals_and_line_budget():
     paths = [path for path in scripts.glob("*.py") if path.name not in SCRIPT_BLACKLIST]
     paths.extend(hooks.glob("*.py"))
     lines = sum(len(path.read_text(encoding="utf-8").splitlines()) for path in paths)
-    assert lines <= 6500
+    assert lines <= 7800
     assert not (scripts / "ui_review.py").exists()
     assert not (scripts / "check_all.py").exists()
     assert not (hooks / "pre-commit").exists()
@@ -28,7 +28,7 @@ def test_runtime_removals_and_line_budget():
 
 
 def test_removed_cli_features_are_not_routed(tmp_path):
-    for command in ("learn", "ui-review", "task-card", "repair"):
+    for command in ("ui-review", "task-card", "repair"):
         result = cli(tmp_path, command, "--help")
         assert result.returncode == 2 and "invalid choice" in result.stderr
     result = cli(tmp_path, "plan-lint", "--suggest")
