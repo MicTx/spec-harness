@@ -4,6 +4,12 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.5.1] - 2026-12-12
+
+### Fixed
+
+- **Orca WSL workspace detection**: refuse desktop-local command execution for both backslash and forward-slash WSL UNC paths, including case variants, so WSL workspaces are not passed to local Python.
+
 ## [3.5.0] - 2026-12-09
 
 ### Added

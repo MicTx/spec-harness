@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import { mergeTaskRows, parseTasksMarkdown } from './tasks_parser'
-import { buildTerminalCommand, resolveSpecPy, type CommandOutcome } from './spec_runner'
+import { buildTerminalCommand, isLocalWorkspace, resolveSpecPy, type CommandOutcome } from './spec_runner'
 import { createWorker } from './worker'
 
 const SAMPLE_TASKS_MD = `- [x] Guard external linked worktrees in push.py
@@ -137,6 +137,21 @@ describe('tasks_parser & spec_runner helpers', () => {
       resolveSpecPy('/workspace/app', '', '/plugin', '/sandbox/dev', check),
       '/plugin/skills/spec/scripts/spec.py'
     )
+  })
+
+  test('rejects WSL workspace paths in all documented forms', () => {
+    const paths = [
+      String.raw`\\wsl.localhost\Ubuntu\home\user`,
+      String.raw`\\wsl$\Ubuntu\home\user`,
+      'wsl://Ubuntu/home/user',
+      '//wsl.localhost/Ubuntu/home/user',
+      '//WSL.LOCALHOST/Ubuntu/home/user'
+    ]
+
+    for (const path of paths) {
+      assert.equal(isLocalWorkspace({ hostId: 'local', path }), false, path)
+    }
+    assert.equal(isLocalWorkspace({ hostId: 'local', path: '/workspace/repo' }), true)
   })
 
   test('builds shell-quoted terminal commands safely', () => {

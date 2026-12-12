@@ -60,7 +60,7 @@ export function isLocalWorkspace(ws: Pick<WorkspaceSummary, 'hostId' | 'path'>):
     return false
   }
   const p = ws.path.trim()
-  if (/^\\\\wsl/i.test(p) || /^wsl:/i.test(p)) {
+  if (/^\\\\wsl/i.test(p) || /^wsl:/i.test(p) || /^\/\/wsl\.localhost\//i.test(p)) {
     return false
   }
   return true

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "spec-harness",
   "name": "Spec Harness",
-  "version": "3.5.0",
+  "version": "3.5.1",
   "description": "Control-plane panel and status bar for Spec Harness v3 task packages.",
   "engines": {
     "orca": ">=1.4.248"
