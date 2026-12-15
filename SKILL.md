@@ -1,50 +1,49 @@
 ---
 name: spec
 description: >-
-  Spec Harness turns substantial work into a recoverable, verifiable task package. Use for spec
-  commands, Spec Harness updates, and work spanning acceptance criteria, implementation, or delivery.
-  Skip small reversible fixes, read-only investigation, and experiments.
+  Spec Harness makes substantial work recoverable and verifiable. Use for explicit Spec requests,
+  Spec Harness updates, or work that needs durable acceptance criteria, checkpoints or delivery.
+  Skip routine small edits, read-only investigation and experiments unless explicitly requested.
 ---
 
 # Spec Workflow
 
-Update stable install: `spec-harness update` (`--check`, fallback `~/.local/bin/spec-harness`; releases only).
+Start with the outcome. What could still be wrong if every planned command passed? Close that gap before freezing the plan.
 
-v3 packages store `spec.md`, `tasks.md`, and `runs.jsonl` under `.spec/specs/YYYY-MM-DD_slug/`. CLI: `python3 <skill-dir>/scripts/spec.py` (or `scripts/spec.py` in-repo; `--json` for structured output).
+Run `python3 <skill-dir>/scripts/spec.py` from the target checkout (below, `spec.py`; add `--json` for detail). Slash intents are agent instructions, not CLI subcommands.
 
-## Two Phases
+## Find the next action
 
-`/spec` routes an unbound goal to `plan` (or the [two-call quick path](references/exec.md) for small reversible goals on a clean checkout), an unfrozen bound package to `update`, and a frozen bound package to execution. Plan backward from failure, then `plan-go`.
+Use the session brief. If it is missing or stale, run `spec.py status` when `.spec/specs/` exists. Match the goal and branch before resuming. For `elsewhere`, enter the reported worktree. Check the inventory for existing drafts before creating another package. If the tree is absent, start from the goal.
 
-No session brief: run `spec.py next`. On fresh failure evidence, replan within frozen goal/acceptance. Stop uses verified checkpoints and unseen blockers (or `reset_recommended` handoff to a fresh session); see [recovery](references/exec.md#delivery-recovery). If `next` shows `Parallel:`, fan out via subagents/worktrees (`next --task <id>`) and land with `verify <id> --from <dir|rev>`; solo hosts run serially.
+`/spec` routes an unbound goal to `plan`, an unfrozen bound package to `update`, and a frozen one to `spec.py next`. For an explicit small reversible fix on a clean checkout with no active package or draft, see the [two-call quick path](references/exec.md#quick-path). Quick leaves verified edits unstaged and never commits.
+
+## Plan and execute
+
+1. [Plan](references/plan.md) backward from observable failure. Map each criterion to a task and a command that would catch it. Before `plan-go`, edit only the [v3 package](references/format.md) under `.spec/specs/YYYY-MM-DD_slug/`. Continue in the checkout returned by Go. Keep foreign staged paths out. Leave unrelated unstaged edits untouched.
+2. Follow `next`. Edit within the ready task's boundary, audit the diff, then run `spec.py verify <id>`. Standard verification commits checkpoints. A raw test pass or checked box cannot advance the graph. For optional `Parallel:` work see [execution](references/exec.md#standard-path).
+3. On failure inspect `runs.jsonl`, change the hypothesis or continue independent work. Preserve frozen acceptance. Use `plan-amend` for authorized revisions. Follow [recovery](references/exec.md#delivery-recovery) for blocks, review or `reset_recommended`.
+4. If review is required, obtain an independent pass for the exact candidate tree. At delivery run `spec.py check`. It rechecks distinct frozen commands on the candidate tree, archives and applies V4 for standard packages. `--check-only` only diagnoses. Report the outcome, evidence and actual finish. An archived package with a pending handoff still needs authorized `spec.py push`.
 
 ## Autonomy Contract
 
-The user is the last resort, not the first; climb the ladder: resolve from repository evidence and frozen policy, then decide reversible in-scope work yourself. Park irreversible or unauthorized work, at most four cards, once per package. Re-asking what evidence already answers is a violation. Do not assign the user a repair; stop at `delivered`, `parked-only`, or `stalled`.
+The user is the last resort, not the first. Use evidence to climb the ladder from repository evidence to frozen policy to reversible in-scope decisions. Re-asking what evidence already answers is a violation. Park unauthorized choices (at most four cards, once per package). Continue independent work. Never assign repairs to the user.
 
-## Hard Rules
-
-1. Tasks require `id`, path-glob `boundary`, and backticked non-trivial `verify` (no `true`, `:`, `exit 0`, or standalone `echo`/`printf` unless `origin: support`); optional `expect` runs a planning probe. Only recorded checkpoints advance the DAG.
-2. Before `plan-go`, edit only `.spec/`. `plan-go` fails fast on pre-existing foreign staged paths; unstaged dirt inside boundaries may deliver, outside blocks.
-3. Spec owns commit, archive, merge, and push; active or pending-handoff archived packages reject direct Git commit/push and hook bypasses (`--no-verify`, `-n`, `hooksPath`).
-4. Standard `plan-go` binds a non-protected branch (worktree from protected branches). Quick fixes verify in place and never commit or push. Never stash user changes.
-5. Boundary edits require a matching task or `plan-amend`; audit Bash diffs before verify.
-6. Irreversible forks require `by: user <reference>`. New dependencies and compatibility breaks need charter authority.
-7. `check` preflights the gate (including `spec.py review --pass` when `- review: required`), re-verifies distinct frozen commands on the candidate tree, archives, and applies V4 (`--check-only` never verifies/delivers).
+Check authority before committing steps. Spec owns [commit, archive, merge and push](references/git.md). Never bypass hooks, stash or absorb user work. Require charter authority for dependencies and compatibility breaks, and `by: user <reference>` for irreversible forks.
 
 ## Entry & Sub-Intents
 
 | Invocation | Intent |
 | --- | --- |
-| `/spec <goal>` | Plan when unbound; otherwise continue bound package |
-| `/spec plan <goal>` | Create or refine package: lint, forks, `plan-go` |
-| `/spec run [goal]` | Resume bound package or run small goal on quick path |
-| `/spec repair <slug>` | Create regular v3 repair package (`kind: repair`, `repair-of`) |
-| `/spec check` | Verify candidate tree, repair in scope, archive and deliver (`--check-only` diagnoses) |
-| `/spec push` | Complete authorized V4 `merge`/`push` handoff on this branch |
-| `/spec doctor` | Check or repair runtime, session hooks, legacy Git hooks, and hygiene |
-| `/spec status` | Read-only `spec.py status`: next action, archive, and counts |
-| `/spec purge` | `spec.py purge`: unstage `.spec` records, keep local files |
-| `/spec learn [topic]` | Harvest repo, Git & host sessions into `.spec/skills` |
+| `/spec <goal>` | Start or resume |
+| `/spec plan <goal>` | Draft or refine, lint, freeze |
+| `/spec run [goal]` | Resume or quick fix |
+| `/spec repair <slug>` | Plan a linked repair |
+| `/spec check` | Verify and deliver |
+| `/spec push` | Retry authorized merge or push |
+| `/spec doctor` | Diagnose runtime, hooks and hygiene |
+| `/spec status` | Read state, next action and counts |
+| `/spec purge` | Remove Spec records from Git tracking, keep files |
+| `/spec learn [topic]` | Distill project knowledge into `.spec/skills` |
 
-Planning: [plan](references/plan.md). Execution: [exec](references/exec.md). Format: [format](references/format.md). Philosophy: [philosophy](references/philosophy.md). Git: [git](references/git.md).
+[Design principles](references/philosophy.md). Stable releases: `spec-harness update` (`--check`, fallback `~/.local/bin/spec-harness`).

@@ -1,23 +1,42 @@
 # Planning Phase
 
-## Rounds
-
-1. **Recon**: read relevant code, tests, charter and package evidence.
-2. **Intent**: separate the request from the outcome; define goal and scope.
-3. **Charter**: inherit the repository values. Declare only intentional overrides in `spec.md`; Go freezes effective values without writing `.spec/charter.md`. Do NOT create `.spec/charter.md` unless asked.
-4. **Plan**: write v3 spec.md/tasks.md and reason backward from failure; use minimal boundaries and ordinary executable criteria.
-5. **Go**: resolve reversible choices and obtain required authority, then run `spec.py plan-go`.
-
-Before asking, resolve from disk evidence first; a card disk evidence can answer is a planning defect. Ask only about irreversible or unauthorized decisions and present at most four projected decision cards, once per package. Later packages usually need only Intent, Forks and Go.
-
 ## Plan vs Update
 
-- `plan`: no bound package exists; complete Recon, Intent, Charter and Plan.
-- `update`: a bound package lacks a plan-go baseline; refine Intent and Plan against disk evidence before lint.
-- Before Go, edit only .spec package files; product files stay untouched by agent edits. `plan-go` fails fast on pre-existing foreign staged paths, and records unstaged prior dirt: changes inside task boundaries may deliver, others block delivery.
-- After plan-go, never reopen planning; use plan-amend for in-charter additions and Parked for irreversible choices.
+- `plan`: inspect the affected behavior, tests and policy. Create `.spec/specs/YYYY-MM-DD_slug/` with [spec.md and tasks.md](format.md).
+- `update`: refine the matching unfrozen draft in place. Check `spec.py list` for unbound drafts even if status says `no-package`.
+- Before Go, product files stay untouched. Inspect staged and unstaged changes. In the execution checkout, foreign staged paths block Go. Unstaged changes inside scope may ship. Isolate unrelated work before including a path. Outside unstaged changes normally warn and stay behind. See [Git ownership](git.md).
+- After Go, never reopen planning. Use `plan-amend` for authorized revisions and Parked for missing authority.
 
-## Charter
+## Design the proof
+
+Work from the requested outcome and reason backward from failure. Identify a plausible wrong result, then choose the smallest repeatable command that distinguishes it. Cover the integration point when a unit test could pass while the user path fails. The gate reruns declared commands only. A V3 label adds no tests.
+
+Example for an existing parser and regression test, in file order:
+
+```markdown
+<!-- spec-format: 3 -->
+## Goal
+- goal: Preserve zero when parsing limits
+- done means: Zero stays zero and a missing limit uses the default
+## Scope
+- in: parser.py
+## Criteria
+- C1 | Explicit zero and missing input remain distinct | task-limit
+```
+
+```markdown
+- [ ] Preserve explicit zero
+  - id: task-limit
+  - boundary: parser.py
+  - verify: `python3 -m pytest -q tests/test_limits.py`
+  - expect: red
+```
+
+Use `expect: red` only if the test already fails for the intended reason. For a new test, add its `new:` path to the boundary within Scope, omit `expect`, and demonstrate failure after Go before fixing it.
+
+## Freeze
+
+Inherit policy. Override only intentional exceptions in spec.md. Go freezes effective values without writing `.spec/charter.md`. Do not create it unless asked.
 
 | Key | Choice |
 | --- | --- |
@@ -29,16 +48,6 @@ Before asking, resolve from disk evidence first; a card disk evidence can answer
 | V6 compatibility | `keep-public-api`, `deprecate`, or `break-ok` |
 | V7 blocked | `park-and-continue` or `stop-and-ask` |
 
-Repair entries use an ordinary package with `kind: repair` and `repair-of: <archived-slug>` metadata; no separate scaffold is required. Add optional `- review: required` in `## Goal` to gate delivery on an independent `spec.py review --pass` receipt for the current candidate `product_tree`.
+For repairs add `kind: repair` and `repair-of: <archived-slug>` under Goal. Optional `- review: required` gates delivery on independent review of the candidate tree.
 
-## Red-first pattern
-
-Candidates pass static lint before writing; `plan-lint --static` skips execution of planning probes and still needs Go. Invalid input/lint keeps originals; frozen plans use `plan-amend`.
-
-## Lint
-
-- `PLAN-001`: one executable non-trivial verify per task (rejects `true`, `:`, `exit 0`, and standalone `echo`/`printf` on non-`support` tasks); run a planning probe only when `expect` is declared. Slow probes produce warnings.
-- `PLAN-002`: concrete task boundaries contained by Scope; use `new:` for planned additions.
-- `PLAN-003`: charter values and authority for irreversible work.
-- `PLAN-004`: observable goal, unique criteria, stable task ids and resolvable references.
-- `PLAN-005`: valid dependencies and producer-before-consumer order.
+Run `spec.py plan-lint --slug <slug> --static` to check commands, boundaries, authority, references and dependencies without probes. Before asking, resolve from disk evidence first. Follow the [decision rules](exec.md#decisions). Run `spec.py plan-go --slug <slug>` to execute declared probes and freeze. If Go moved the draft, continue there even on probe failure.
