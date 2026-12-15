@@ -4,6 +4,13 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.5.2] - 2026-12-15
+
+### Changed
+
+- The skill now guides agents to check package status and locate the active worktree before resuming work. It also explains how unrelated unstaged edits are preserved.
+- The planning guide pairs each acceptance criterion with a command that can catch a real failure. A worked example shows how to distinguish an explicit zero from a missing value.
+
 ## [3.5.1] - 2026-12-12
 
 ### Fixed
