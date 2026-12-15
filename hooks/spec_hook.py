@@ -39,32 +39,8 @@ class Action:
 
 def _spec_root(event: dict) -> Path | None:
     """Return the nearest Git root holding `.spec` (stopping at any `.git` boundary)."""
-    try:
-        current = Path(event.get("cwd") or Path.cwd()).resolve()
-    except OSError:
-        return None
-    for candidate in (current, *current.parents):
-        if (candidate / ".git").exists():
-            return candidate if (candidate / ".spec").exists() else None
-    return None
-
-
-def _runtime():
-    """Import the Spec runtime lazily so non-Spec events stay cheap."""
-    import charter
-    import memory
-    import package
-    import route
-
-    return charter, memory, package, route
-
-
-def _active(package, event: dict) -> tuple[Path, str] | None:
-    try:
-        root = package.resolve_root(event.get("cwd") or Path.cwd())
-        return root, package.resolve_slug(root)
-    except (OSError, ValueError):
-        return None
+    root = _nearest_git_root(Path(event.get("cwd") or "."))
+    return root if root and (root / ".spec").exists() else None
 
 
 def _git_dir(root: Path) -> Path | None:
@@ -598,23 +574,17 @@ def _stop_action(memory, package, route, root: Path, slug: str, directory: Path,
     elif event.get("continuing"):
         return Action()
     pending = "pending" in event
-    index = next(
-        (
-            i
-            for i in range(len(rows) - 1, start - 1, -1)
-            if rows[i].get("kind", "run") in {"run", "gate"} and not rows[i].get("probe")
-        ),
-        None,
-    )
-    if index is None:
-        index = next(
-            (
-                i
-                for i in range(len(rows) - 1, start - 1, -1)
-                if rows[i].get("kind", "run") in STOP_EVIDENCE and not rows[i].get("probe")
-            ),
-            None,
-        )
+    # Prefer the latest execution over later bookkeeping in this turn.
+    index = None
+    for i in range(len(rows) - 1, start - 1, -1):
+        kind = rows[i].get("kind", "run")
+        if rows[i].get("probe") or kind not in STOP_EVIDENCE:
+            continue
+        if kind in {"run", "gate"}:
+            index = i
+            break
+        if index is None:
+            index = i
     if index is None and not pending:
         if consumed and not _session_id(event) and not event.get("continuing"):
             return Action(context="stalled: no new execution evidence.")
@@ -666,10 +636,8 @@ def _settle(
         return Action(
             context="stalled: no new execution evidence; report the blocker and do not ask the user to choose a fix."
         )
-    if state == "deliver":
-        return Action(block=True, reason=DELIVER_NEXT)
-    if current.get("exit") == 0 and current.get("checkpoint"):
-        return Action(block=True, reason=route.brief(root, slug, projection=brief))
+    if state == "deliver" or (current.get("exit") == 0 and current.get("checkpoint")):
+        return Action(block=True, reason=resume_reason)
     task = current.get("task") or (brief["gate"].get("action") or {}).get("subject", "")
     return Action(block=True, reason=_replan_reason(route, root, slug, brief, task))
 
@@ -694,7 +662,7 @@ def _retire_legacy_git_hooks(root: Path) -> list[str]:
     return notes
 
 
-def _context_extras(memory, root: Path, name: str, event: dict, spec: str, card: dict, policy: str) -> list[str]:
+def _context_extras(root: Path, name: str, event: dict, policy: str) -> list[str]:
     """Reserve a small host-only tail before rendering the shared projection."""
     if name != "start":
         return []
@@ -758,22 +726,27 @@ def handle(name: str, event: dict) -> Action:
         return Action()
     if name == "pre_tool":
         return _pre_tool(event)
-    charter, memory, package, route = _runtime()
-    active = _active(package, event)
-    if not active:
-        if name == "start":
-            try:
-                root = package.resolve_root(event.get("cwd") or Path.cwd())
-            except (OSError, ValueError):
-                return Action()
-            notes = _retire_legacy_git_hooks(root)
-            if card := route.archived_card(root) or route.worktree_card(root):
-                notes.append(f"Spec {card['slug']}: {card['state']}\n{card['next']}")
-                if card.get("worktree"):
-                    notes.append(f"Worktree: {card['worktree']}")
-            return Action(context="\n".join(notes)[:1500])
+    # Load the runtime lazily so non-Spec events and Git guards stay cheap.
+    import charter
+    import memory
+    import package
+    import route
+
+    try:
+        root = package.resolve_root(event.get("cwd") or Path.cwd())
+    except (OSError, ValueError):
         return Action()
-    root, slug = active
+    try:
+        slug = package.resolve_slug(root)
+    except (OSError, ValueError):
+        if name != "start":
+            return Action()
+        notes = _retire_legacy_git_hooks(root)
+        if card := route.archived_card(root) or route.worktree_card(root):
+            notes.append(f"Spec {card['slug']}: {card['state']}\n{card['next']}")
+            if card.get("worktree"):
+                notes.append(f"Worktree: {card['worktree']}")
+        return Action(context="\n".join(notes)[:CONTEXT_LIMIT])
     directory = package.package_dir(root, slug)
     if name == "stop":
         return _stop_action(memory, package, route, root, slug, directory, event)
@@ -782,16 +755,14 @@ def handle(name: str, event: dict) -> Action:
         _, spec, _ = package.read_package(root, slug)
         if name == "prompt" and not _begin_prompt(memory, package, directory, event, brief):
             return Action()
-        if name == "start":
-            session = _session_id(event)
-            if session:
-                memory.prompt_fresh(directory, session, memory.prompt_token(directory, brief))
+        if name == "start" and (session := _session_id(event)):
+            memory.prompt_fresh(directory, session, memory.prompt_token(directory, brief))
         # One decision, one card: the route renderer owns the brief budget
         # and its priority order, so each event computes one route projection.
         card = route.next_card(root, slug, projection=brief)
         limit = min(CONTEXT_LIMIT, route.BRIEF_BUDGET)
         policy = charter.summary_line(root, package.frozen_charter(directory, spec)) if name == "start" else ""
-        extras = _context_extras(memory, root, name, event, spec, card, policy)
+        extras = _context_extras(root, name, event, policy)
         # Reserve host context before the renderer allocates the shared budget.
         reserve = sum(len(line) + 1 for line in extras)
         prefix = route.brief(root, slug, projection=card, budget=limit - reserve)

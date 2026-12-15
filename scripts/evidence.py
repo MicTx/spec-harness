@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import coordination
 import gitx
 import route
 
@@ -16,7 +17,7 @@ import route
 from package import append_run, apply_slice, checkpoint_commit, checkpoint_paths, checkpoint_receipt
 from package import collect_slice, dependency_errors, failure_signature, frozen_commands, now, package_baseline
 from package import path_matches, product_path, render_task_marks, require_execution_started, runs, stage_slice_tree
-from package import subprocess_output, task_records, topological_tasks, tree_fingerprint, verify_groups
+from package import record_digest, subprocess_output, task_records, topological_tasks, tree_fingerprint, verify_groups
 
 # isort: on
 from runtime_budget import project_verify_timeout
@@ -102,15 +103,13 @@ def _selected_tasks(records: list, selected: list[str]) -> list:
 def _all_tasks(records: list) -> tuple[list, list[str]]:
     ordered = topological_tasks(records)
     completed = {task.id for task in records if task.checked}
-    unavailable = {task.id for task in records if task.blocked}
     skipped: list[str] = []
     runnable = []
     for task in ordered:
         if task.checked:
             continue
         missing = [dep for dep in task.depends_on if dep not in completed]
-        if task.id in unavailable or missing or not task.command:
-            unavailable.add(task.id)
+        if task.blocked or missing or not task.command:
             skipped.append(task.id)
         else:
             runnable.append(task)
@@ -150,24 +149,40 @@ def final_batch(root: Path, records: list) -> list[dict]:
     return checks
 
 
-def run_tasks(root: Path, slug: str, selected: list[str] | None = None, *, from_source: str | None = None) -> dict:
+def run_tasks(
+    root: Path,
+    slug: str,
+    selected: list[str] | None = None,
+    *,
+    from_source: str | None = None,
+    token: str | None = None,
+) -> dict:
     if from_source and (selected is None or len(selected) != 1):
         raise ValueError("--from requires exactly one task id")
-    package, _spec, tasks = require_execution_started(root, slug)
-    if package_baseline(package).get("finish") == "worktree":
-        raise ValueError("quick verifies at delivery; run spec.py check after editing")
-    records = task_records(package, tasks)
-    if selected is None:
-        chosen, skipped = _all_tasks(records)
-    elif selected:
-        chosen, skipped = _selected_tasks(records, selected), []
-    else:
-        raise ValueError("choose task ids or --all")
-    results = []
-    drift = frozen_commands(package, _spec, records)
-    if drift or (chosen and not package_baseline(package).get("task_ids")):
-        raise ValueError("; ".join(drift) or "no frozen verify commands; restore the package baseline")
-    with gitx.package_lock(root, slug):
+    if token is not None and (not token or not selected or len(selected) != 1):
+        raise ValueError("--token requires exactly one task id")
+    guard = record_digest([slug, selected[0] if selected and len(selected) == 1 else None])
+    with gitx.package_lock(root, slug), gitx.package_lock(root, guard):
+        package, _spec, tasks = require_execution_started(root, slug)
+        if package_baseline(package).get("finish") == "worktree":
+            raise ValueError("quick verifies at delivery; run spec.py check after editing")
+        records = task_records(package, tasks)
+        if selected is None:
+            chosen, skipped = _all_tasks(records)
+        elif selected:
+            chosen, skipped = _selected_tasks(records, selected), []
+        else:
+            raise ValueError("choose task ids or --all")
+        results = []
+        drift = frozen_commands(package, _spec, records)
+        if drift or (chosen and not package_baseline(package).get("task_ids")):
+            raise ValueError("; ".join(drift) or "no frozen verify commands; restore the package baseline")
+        workers = coordination.snapshot(package, records)
+        for task in chosen:
+            source = coordination.authorize(task, workers, token)
+            if source and from_source and source != from_source:
+                raise ValueError("worker source mismatch")
+            from_source = source or from_source
         for task in chosen:
             # Snapshot before the verify runs so a checkpoint failure restores the
             # index that checkpoint_paths just validated (no foreign staged paths).

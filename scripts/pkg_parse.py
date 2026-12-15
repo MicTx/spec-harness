@@ -393,7 +393,7 @@ def glob_overlap(pattern_a: str, pattern_b: str) -> bool:
         elif i == len(pa) or j == len(pb):
             res = (la or all(s == "**" for s in pb[j:])) if i == len(pa) else (lb or all(s == "**" for s in pa[i:]))
         elif pa[i] == "**" or pb[j] == "**":
-            res = (pa[i] == "**" and match(i + 1, j)) or (pb[j] == "**" and match(i, j + 1)) or match(i + 1, j + 1)
+            res = match(i + 1, j) or match(i, j + 1)
         else:
             res = _comp_overlap(pa[i], pb[j]) and match(i + 1, j + 1)
         memo[(i, j)] = res

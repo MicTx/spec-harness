@@ -108,6 +108,7 @@ def clear_freeze(root: Path, slug: str) -> bool:
     if not target.is_file():
         return False
     target.unlink()
+    (gitx.lock_dir(root) / f"{slug}.json").unlink(missing_ok=True)
     try:
         target.parent.rmdir()
     except OSError:

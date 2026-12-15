@@ -235,19 +235,21 @@ def dirty_paths(root: Path, exclude: tuple[str, ...] = (".spec/",)) -> list[str]
     return sorted(paths)
 
 
+def lock_dir(root: Path) -> Path:
+    return root / stdout(root, "rev-parse", "--git-common-dir") / "spec-locks"
+
+
 @contextmanager
 def package_lock(root: Path, slug: str):
-    """Advisory cross-worktree lock for serializing package checkpoints and ledger writes."""
-    if not (rel := _maybe_out(root, "rev-parse", "--git-path", f"spec-locks/{slug}.lock")):
-        yield
-        return
-    lock_path = root / rel
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+", encoding="utf-8") as handle:
-        if fcntl is not None:
+    """Serialize claim and checkpoint transactions across linked worktrees."""
+    path = lock_dir(root) / f"{slug}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        if fcntl is None:
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        yield

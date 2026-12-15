@@ -25,10 +25,6 @@ from adapters import (
 
 SHIM_HOSTS = frozenset({"opencode", "pi", "openclaw", "hermes"})
 OWNERSHIP_KEY = "x-spec-owned"
-_HOST_CLIS = {
-    h: ("cursor-agent" if h == "cursor" else h)
-    for h in "claude codex devin cursor gemini grok opencode openclaw hermes pi zcode dsh".split()
-}
 
 WINDOWS_WRAPPER = """#!/usr/bin/env python3
 \"\"\"Canonical Windows hook launcher owned by spec-harness.\"\"\"
@@ -69,8 +65,7 @@ if __name__ == "__main__":
 """
 
 
-def target_config(host: str, home: Path | None) -> Path:
-    return config_path(host, home)
+target_config = config_path
 
 
 def atomic_write(target: Path, content: str, mode: int | None = None) -> None:
@@ -88,9 +83,7 @@ def atomic_write(target: Path, content: str, mode: int | None = None) -> None:
 def resolve_python_bin(python_bin: str | None) -> str:
     candidate = python_bin or sys.executable or ""
     if candidate and not os.path.isabs(candidate):
-        found = shutil.which(candidate)
-        if found:
-            candidate = found
+        candidate = shutil.which(candidate) or candidate
     if "\n" in candidate or "\r" in candidate:
         raise ValueError("python binary path must not contain newlines")
     return candidate
@@ -118,14 +111,11 @@ def sync_stable_launcher(
         meta = {"runtime_root": root_str, "python_bin": resolved_python}
         atomic_write(launcher_dir / "hook-runtime.json", json.dumps(meta, indent=2) + "\n", mode=0o644)
         return launcher
-    source_hooks = installed_root / "hooks"
-    bundled_hooks = Path(__file__).resolve().parent
-    launcher_candidates = (source_hooks / "spec-hook.sh", hooks_dir / "spec-hook.sh", bundled_hooks / "spec-hook.sh")
-    probe_candidates = (source_hooks / "spec-probe.awk", hooks_dir / "spec-probe.awk", bundled_hooks / "spec-probe.awk")
-    launcher_src = next((path for path in launcher_candidates if path.is_file()), bundled_hooks / "spec-hook.sh")
-    probe_src = next((path for path in probe_candidates if path.is_file()), bundled_hooks / "spec-probe.awk")
-    atomic_write(launcher, launcher_src.read_text(encoding="utf-8"), mode=0o755)
-    atomic_write(launcher_dir / "spec-probe.awk", probe_src.read_text(encoding="utf-8"), mode=0o644)
+    bundled = Path(__file__).resolve().parent
+    sources = (installed_root / "hooks", hooks_dir, bundled)
+    for name, mode in (("spec-hook.sh", 0o755), ("spec-probe.awk", 0o644)):
+        source = next((base / name for base in sources if (base / name).is_file()), bundled / name)
+        atomic_write(launcher_dir / name, source.read_text(encoding="utf-8"), mode=mode)
     env_body = f"SPEC_RUNTIME_ROOT={root_str}\nSPEC_PYTHON_BIN={resolved_python}\n"
     atomic_write(launcher_dir / "hook-runtime.env", env_body, mode=0o644)
     return launcher
@@ -140,27 +130,21 @@ def remove_commands(value, commands: set[str], host: str | None = None):
                 if cmd in commands or (host is not None and is_spec_hook_command(host, cmd)):
                     continue
             cleaned = remove_commands(item, commands, host)
-            if isinstance(cleaned, dict) and cleaned.get("hooks") == []:
-                continue
             if cleaned is not None:
                 kept.append(cleaned)
         return kept
     if isinstance(value, dict):
         cleaned = {key: remove_commands(item, commands, host) for key, item in value.items()}
-        if "hooks" in cleaned and cleaned["hooks"] == []:
-            return None
-        return cleaned
+        return None if cleaned.get("hooks") == [] else cleaned
     return value
 
 
 def owned_commands(owned: object) -> set[str]:
-    if isinstance(owned, list):
-        return {command for command in owned if isinstance(command, str)}
-    if isinstance(owned, dict) and "commands" in owned:
-        return owned_commands(owned["commands"])
-    if not isinstance(owned, dict):
-        return set()
-    return {command for command in owned.values() if isinstance(command, str)}
+    if isinstance(owned, dict):
+        if "commands" in owned:
+            return owned_commands(owned["commands"])
+        owned = list(owned.values())
+    return {command for command in owned if isinstance(command, str)} if isinstance(owned, list) else set()
 
 
 def ownership_target(host: str, config_target: Path) -> Path:
@@ -236,8 +220,8 @@ def detect_hosts(home: Path | None = None, which=shutil.which) -> list[str]:
     detected = []
     for host in capable:
         target = target_config(host, home)
-        cli_name = _HOST_CLIS.get(host, "")
-        if target.is_file() or _host_root_dir(host, home).is_dir() or (cli_name and which(cli_name)):
+        cli_name = "cursor-agent" if host == "cursor" else host
+        if target.is_file() or _host_root_dir(host, home).is_dir() or which(cli_name):
             detected.append(host)
     return detected or capable
 
@@ -251,21 +235,15 @@ def _read_runtime_env(launcher: Path) -> tuple[str, str]:
         except (OSError, ValueError, TypeError):
             return "", ""
     env_file = launcher.parent / "hook-runtime.env"
-    runtime_root = python_bin = ""
     try:
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("SPEC_RUNTIME_ROOT="):
-                runtime_root = line.split("=", 1)[1]
-            elif line.startswith("SPEC_PYTHON_BIN="):
-                python_bin = line.split("=", 1)[1]
+        lines = env_file.read_text(encoding="utf-8").splitlines()
     except OSError:
-        pass
-    return runtime_root, python_bin
+        return "", ""
+    values = dict(line.split("=", 1) for line in lines if "=" in line)
+    return values.get("SPEC_RUNTIME_ROOT", ""), values.get("SPEC_PYTHON_BIN", "")
 
 
 def _resolve_runtime_for(launcher: Path, home: Path | None) -> Path | None:
-    if launcher.name == "spec_hook.py" and launcher.is_file():
-        return launcher
     sibling = launcher.parent / "spec_hook.py"
     if sibling.is_file():
         return sibling
@@ -279,10 +257,7 @@ def _resolve_runtime_for(launcher: Path, home: Path | None) -> Path | None:
     ).split()
     candidates = [
         env_root("MAGPIE_LIBRARY_SKILLS_DIR", home, ".config", "magpie", "library", "skills") / "spec",
-        env_root("XDG_CONFIG_HOME", home, ".config") / "opencode" / "skills" / "spec",
-        env_root("PI_DIR", home, ".pi") / "agent" / "skills" / "spec",
-        env_root("HERMES_HOME", home, ".hermes") / "skills" / "spec",
-        env_root("DSH_HOME", home, ".dsh") / "skills" / "spec",
+        *(_host_root_dir(host, home) / "skills" / "spec" for host in ("opencode", "pi", "hermes", "dsh")),
         *(base / p for p in paths),
     ]
     return next((p / "hooks" / "spec_hook.py" for p in candidates if (p / "hooks" / "spec_hook.py").is_file()), None)
@@ -294,18 +269,12 @@ def _python_works(launcher: Path) -> bool:
     if os.name != "nt":
         candidates.extend(["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"])
     candidates.append(shutil.which("python") or "")
-    seen: set[str] = set()
-    for candidate in candidates:
-        if not candidate or candidate in seen or not Path(candidate).is_file():
+    for candidate in dict.fromkeys(candidates):
+        if not candidate or not Path(candidate).is_file():
             continue
-        seen.add(candidate)
         try:
-            probe = subprocess.run(
-                [candidate, "-c", "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)"],
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
+            command = [candidate, "-c", "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)"]
+            probe = subprocess.run(command, capture_output=True, timeout=5)
             if probe.returncode == 0:
                 return True
         except (OSError, subprocess.SubprocessError):
@@ -322,8 +291,7 @@ def _extract_json_commands(entries: object) -> list[str]:
             continue
         if isinstance(item.get("command"), str):
             commands.append(item["command"])
-        if isinstance(item.get("hooks"), list):
-            commands.extend(_extract_json_commands(item["hooks"]))
+        commands.extend(_extract_json_commands(item.get("hooks")))
     return commands
 
 
@@ -342,10 +310,9 @@ def _smoke_valid_output(proc: subprocess.CompletedProcess[str]) -> bool:
     if proc.returncode != 0 or "Spec hook degraded:" in proc.stdout:
         return False
     text = proc.stdout.strip()
-    if not text:
-        return True
     try:
-        json.loads(text)
+        if text:
+            json.loads(text)
     except ValueError:
         return False
     return True
@@ -357,15 +324,9 @@ def _smoke_run(command, *, shell: bool = False, **kwargs) -> bool:
             root = Path(tmp)
             (root / ".git").mkdir()
             (root / ".spec").mkdir()
+            payload = json.dumps({"cwd": str(root)}) + "\n"
             proc = subprocess.run(
-                command,
-                shell=shell,
-                input=json.dumps({"cwd": str(root)}) + "\n",
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-                **kwargs,
+                command, shell=shell, input=payload, capture_output=True, text=True, timeout=5, **kwargs
             )
             return _smoke_valid_output(proc)
     except (OSError, subprocess.SubprocessError):

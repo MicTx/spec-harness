@@ -165,27 +165,15 @@ def extract_launcher_path(command: str) -> Path | None:
         tokens = shlex.split(command, posix=(os.name != "nt"))
     except ValueError:
         return None
-    for token in tokens:
-        if Path(token).name in SPEC_LAUNCHER_NAMES:
-            return Path(token)
-    return None
+    return next((path for path in map(Path, tokens) if path.name in SPEC_LAUNCHER_NAMES), None)
 
 
 def render_config(host: str, hook_path: Path, *, python_bin: str | None = None) -> dict:
-    events = HOSTS[host]["events"]
-    hooks = {}
+    config, hooks = HOSTS[host], {}
     for event in capabilities(host):
-        command_line = format_hook_command(host, event, hook_path, python_bin=python_bin)
-        name = events[event]
-        if host in {"cursor", "gemini"}:
-            hooks[name] = [{"type": "command", "command": command_line}]
-        elif HOSTS[host]["style"] == "claude":
-            hooks[name] = [
-                {
-                    "matcher": MATCHERS.get(event, "*"),
-                    "hooks": [{"type": "command", "command": command_line}],
-                }
-            ]
-        else:
-            hooks[name] = [{"type": "command", "command": command_line}]
+        command = format_hook_command(host, event, hook_path, python_bin=python_bin)
+        entries = [{"type": "command", "command": command}]
+        if config["style"] == "claude":
+            entries = [{"matcher": MATCHERS.get(event, "*"), "hooks": entries}]
+        hooks[config["events"][event]] = entries
     return {"hooks": hooks}

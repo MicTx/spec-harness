@@ -35,18 +35,25 @@ Spec Harness stays host-agnostic and works identically on single-agent and multi
 
 ---
 
-## 3. Host Recipes
+## 3. Continuous dispatch from the main session
 
-### Antigravity (`/swarm`, `/teamwork` / `run_workflow`)
+Run these commands in the bound checkout. Set A and B to the returned tokens. The host supplies THREAD and ABS_DIR when it launches an isolated child for B. Main implements A concurrently.
 
-- **With `/swarm`**: Inspect `spec.py next --json`. When `len(parallel_wave) >= 2`, treat Spec as the coordinator's task DAG:
-  - Fetch each worker brief via `spec.py next --task <id>`.
-  - Spawn one swarm worker per `id` with `workspace: "share"` (Git worktree) or `workspace: "branch"` (isolated clone), instructing the worker **never** to run `spec.py verify`, `git commit`, or `git push`, and **only** to edit files inside its `boundary` and run its own local sanity check before reporting done.
-  - When a worker finishes, run `spec.py verify <id> --from <worker-workspace>` in the package checkout; if a `Merge conflict` or failure occurs, send the `directive` back to that worker or resolve cleanly.
-- **With `run_workflow` (`/teamwork`)**: Fan out `parallel_wave` with `parallel([lambda tid=t: agent(prompt=task_brief(tid)) ...])` and iterate landing each returned workspace/branch via `spec.py verify <tid> --from <dir|rev>`.
+```sh
+spec.py next --json
+spec.py claim task-a --worker main
+spec.py claim task-b --worker slot-b
+spec.py next --task task-b --json
+spec.py report task-b --token "$B" --worker "$THREAD" --source "$ABS_DIR" --state running
+spec.py verify task-a --token "$A"
+spec.py next --json
+spec.py report task-b --token "$B" --state submitted
+spec.py verify task-b --token "$B"
+spec.py status --json
+```
 
-### Claude Code / Subagent Worktrees
-
-- For each task in `parallel_wave` (`len >= 2`), launch an isolated worktree subagent (`isolation: "worktree"`) seeded with `python3 <skill-dir>/scripts/spec.py next --task <id>`.
-- Tell each subagent which `boundary` files it owns and instruct it to commit or leave its changes in its worktree without touching `.spec/`.
-- Land completed worktrees sequentially from the main package checkout with `spec.py verify <id> --from <worktree-path>` (or `<worker-branch>`), then inspect updated `spec.py next` for the next wave or `/spec check`.
+- Omit the task ID to claim the first available task under lock. Refresh on contention. Refill after each checkpoint. If C depends only on A, start C while B is still running.
+- Give each child its brief and a separate worktree or clone at current HEAD. Children only edit in scope, test and return results. Main maps host messages to reports with optional `--note`. Release on launch failure. Without authorization or isolation, use serial verification.
+- Running, blocked and submitted claims reserve boundaries until released or expired. Each claim or report sets a fresh 1800-second lease by default. Use `--ttl` for 1–86400 seconds and renew early. Only verified checkpoints unlock dependencies. Return the latest `next --task` directive for repairs.
+- On restart reconcile `workers` from `status --json` with host IDs. Stop old writers before release or takeover. Expired tokens are invalid. Preserve worktrees, inspect `source` or `previous_source` and explicitly select any reused path. Wait for host events when all slots are busy.
+- Local leases live in the common Git directory at `spec-locks/<slug>.json` until standard closure. Tokens fence stale work and are readable by local repository processes. Separate clones report through main. Main alone runs final `spec.py check`.

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import charter
+import coordination
 import gate
 import gitx
 import local_evidence
@@ -121,7 +122,8 @@ def decide(root: Path, slug: str | None = None) -> dict:
     ledger = latest_gate(package) if frozen else {}
     active_gate = latest_gate(package, execution=True) if ledger.get("probe") else ledger
     fp = tree_fingerprint(root) if frozen and (ledger or active_gate) else ""
-    ready = ready_tasks(records) if frozen else []
+    workers = coordination.snapshot(package, records) if frozen else {}
+    ready = [t for t in ready_tasks(records) if coordination.available(t, workers)] if frozen else []
     if frozen:
         try:
             bound = extract_branch(spec)
@@ -178,7 +180,7 @@ def decide(root: Path, slug: str | None = None) -> dict:
         state = "plan"
     elif primary and (quick or primary["action"] in {"bound-worktree", "restore-plan", "isolate-change"}):
         state, ready = "check-failed", []
-    elif ready:
+    elif ready or any(coordination.active(w) for w in workers.values()):
         state = "run"
     elif decision_only:
         state = "parked-only"
@@ -215,26 +217,7 @@ def decide(root: Path, slug: str | None = None) -> dict:
                     final_failed = {"id": record.id, "verify": record.command}
                     break
     waves, conflicts = parallel_waves(ready) if ready else ([], {})
-    ready_task_cards = [
-        dict(
-            id=rec.id,
-            title=rec.title,
-            boundary=list(rec.globs),
-            verify=rec.command,
-            expect=rec.expect,
-            criteria=[{"id": k, "text": txt} for k, txt, tid, _ in latest if tid == rec.id],
-            directive=_single_line(
-                _latest_failed_run(package, rec.id, rec.command).get("directive"), RECOVERY_DIRECTIVE_LIMIT
-            ),
-            conflicts_with=conflicts.get(rec.id, []),
-        )
-        for rec in ready
-    ]
-    task_card = (
-        dict(id=task.id, title=task.title, boundary=task.globs, verify=task.command, expect=task.expect)
-        if task
-        else None
-    )
+    ready_task_cards = [_card(package, t, latest, conflicts) for t in ready]
     result = dict(
         slug=selected,
         kind=package_kind(spec),
@@ -242,10 +225,11 @@ def decide(root: Path, slug: str | None = None) -> dict:
         state=state,
         stage=STAGE_FOR_STATE.get(state, "run"),
         goal=goal,
-        task=task_card,
+        task=_summary(task) if task else None,
         ready=[record.id for record in ready],
         parallel_wave=waves[0] if waves else [],
         ready_tasks=ready_task_cards,
+        workers=workers,
         parked=parked,
         decisions=decisions[:4] if not ready else [],
         criteria=[{"id": k, "text": t, "task": tid, "passed": p} for k, t, tid, p in latest],
@@ -296,6 +280,8 @@ def _next_for_state(brief: dict) -> str:
     if brief["task"]:
         return _task_next(brief)
     state, recovery = brief["state"], brief.get("recovery") or {}
+    if state == "run":
+        return "Review workers in spec.py status --json; land submitted work or recover blocked threads."
     if state == "deliver":
         return "Run spec.py check for the delivery gate; a pass verifies the final tree and archives."
     if state == "parked-only":
@@ -401,6 +387,8 @@ def render_brief(data: dict, budget: int) -> str:
         optional.append("Worktree: " + str(data["worktree"]))
     if data.get("reset_recommended"):
         optional.append("Reset: high session churn; start a fresh session and run spec.py next.")
+    for key, row in (data.get("workers") or {}).items():
+        optional.append(_single_line(f"{key}: {row['worker']} [{row['state']}] {row['note']}", 120))
     wave = data.get("parallel_wave") or []
     if len(wave) >= 2:
         shown = ", ".join(wave[:4]) + (f" +{len(wave) - 4}" if len(wave) > 4 else "")
@@ -495,6 +483,23 @@ def completion_card(slug: str, finish: str = "commit", push_failed: bool = False
     return dict(slug=slug, state=state, stage=STAGE_FOR_STATE[state], archived=True, next=next_text)
 
 
+def _summary(task) -> dict:
+    return dict(id=task.id, title=task.title, boundary=task.globs, verify=task.command, expect=task.expect)
+
+
+def _card(package, task, latest, conflicts, *, detailed=False) -> dict:
+    criteria = [dict(id=k, text=t, **({"passed": p} if detailed else {})) for k, t, tid, p in latest if tid == task.id]
+    failure = _latest_failed_run(package, task.id, task.command)
+    directive = _single_line(failure.get("directive"), RECOVERY_DIRECTIVE_LIMIT)
+    return dict(
+        _summary(task),
+        boundary=list(task.globs),
+        criteria=criteria,
+        directive=directive,
+        conflicts_with=conflicts.get(task.id, []),
+    )
+
+
 def task_brief(root: Path, slug: str | None, task_id: str) -> dict:
     """Self-contained cold-start brief for delegating a single task to an isolated worker."""
     selected = slug or resolve_slug(root)
@@ -510,28 +515,19 @@ def task_brief(root: Path, slug: str | None, task_id: str) -> dict:
     done_ids = {item.id for item in records if item.checked}
     is_ready = any(r.id == rec.id for r in ready)
     status = "checked" if rec.checked else "blocked" if rec.blocked else "ready" if is_ready else "waiting-depends"
+    workers = coordination.snapshot(package, records)
+    if is_ready and not coordination.available(rec, workers):
+        status = "claimed" if coordination.active(workers.get(task_id, {})) else "conflict"
     goal = next((ln[2:].removeprefix("goal:").strip() for ln in spec.splitlines() if ln.startswith("- goal:")), "")
-    crit = [
-        {"id": k, "text": t, "passed": p} for k, t, tid, p in criteria_status(spec, package, records) if tid == rec.id
-    ]
-    directive = _single_line(
-        _latest_failed_run(package, rec.id, rec.command).get("directive"), RECOVERY_DIRECTIVE_LIMIT
-    )
     return dict(
+        _card(package, rec, criteria_status(spec, package, records), conflicts, detailed=True),
         slug=selected,
-        id=rec.id,
-        title=rec.title,
         status=status,
         missing_depends=[dep for dep in rec.depends_on if dep not in done_ids],
         goal=goal,
         charter=charter.summary_line(root, frozen_charter(package, spec)),
-        boundary=list(rec.globs),
-        verify=rec.command,
-        expect=rec.expect,
-        criteria=crit,
-        directive=directive,
-        conflicts_with=conflicts.get(rec.id, []),
-        land_command=f"spec.py verify {rec.id} --from <worker-dir-or-rev>",
+        land_command=f"spec.py verify {rec.id}"
+        + (" --token <token>" if status == "claimed" else " --from <worker-dir-or-rev>"),
     )
 
 

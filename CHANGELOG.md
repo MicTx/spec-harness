@@ -4,6 +4,20 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [3.6.0] - 2026-12-16
+
+### Added
+
+- Main sessions and isolated workers can reserve tasks with `spec.py claim`, report progress with `spec.py report`, and resume from `status --json`. Hosts provide the threads and worktrees. The main session verifies each result with its claim token and can assign newly ready work immediately.
+
+### Changed
+
+- Shorter agent instructions link directly to planning, execution and recovery rules. The minimal task package example now runs in regression tests.
+
+### Fixed
+
+- Recursive file boundaries now detect conflicts across multiple directory levels. Workers can renew their claims while another task runs a long verification.
+
 ## [3.5.2] - 2026-12-15
 
 ### Changed

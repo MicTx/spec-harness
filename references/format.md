@@ -1,43 +1,43 @@
-# V3 Package Format
+# V3 package
 
-`spec.md` starts with `<!-- spec-format: 3 -->` and requires `Goal` (goal, done means, optional `review: required`), `Scope` and `Criteria`. Charter overrides, assumptions, forks, decisions and parked items are optional; Go writes Binding. Older full v3 packages remain valid.
+Create both files in `.spec/specs/YYYY-MM-DD_slug/`. Example for `app.py` initially containing `VALUE = 0`.
+
+`spec.md`
 
 ```markdown
+<!-- spec-format: 3 -->
 ## Goal
-- goal: <outcome>
-- literal ask: <quoted request>
-- done means: <observable condition>
-## Charter
-- V1 priority: quality > maintainability > speed > cost | charter.md
+- goal: Change the default value to one
+- done means: app.VALUE equals 1
 ## Scope
-- in: src/**
-- out: publication
-## Assumptions
-- A1 | fact | probe: `read-only command` | CONFIRMED
-## Forks
-- F1 | when: condition | a) option b) option | pick: a | by: V6 | reversal: reversible
+- in: app.py
 ## Criteria
-- C1 | observable result | task-id
-## Binding
-- branch: `<non-protected-branch>`
-- frozen: `<UTC timestamp>`
+- C1 | Imported value is 1 | task-value
 ```
 
-Authors omit `## Binding`: `plan-go` writes `branch` and `frozen` once. On a non-protected branch a pre-written `- branch:` must equal the current branch.
-
-- `kind: repair` plus `- repair-of: <archived-slug>` marks a repair; it still uses an ordinary package plan and gate.
-Task ids are permanent slugs — never renumbered; every `task-` reference in `spec.md` must resolve in `tasks.md`.
-
-`tasks.md` contains task cards. `boundary` is a comma-separated POSIX path-glob list: `*`, `?`, and `[]` match within one path component, `**` spans directories, and a wildcard-free path names a file or directory subtree. `new:` marks a file that may be created. `verify` is one repeatable backticked shell command. Optional `expect: red|green` opts into executing a planning baseline. Other optional fields are `depends-on` and `origin: planned|emergent|support`. In fork entries, `pick` records the selected option.
+`tasks.md`
 
 ```markdown
-- [ ] Concise task title
-  - id: task-slug
-  - depends-on: prior-task
-  - boundary: scripts/foo.py, tests/test_foo.py, new:tests/test_bar.py
-  - verify: `pytest tests/test_foo.py`
+- [ ] Set the default
+  - id: task-value
+  - boundary: app.py
+  - verify: `python3 -B -c "import app; assert app.VALUE == 1"`
   - expect: red
-  - origin: planned
 ```
 
-`plan-go` freezes the package baseline once. Task progress comes from checkpoint, block, amend and unblock rows in `runs.jsonl`; optional `review` rows record `verdict` (`pass`/`fail`) against a candidate `product_tree`. `tasks.md` marks are a human view and `state.json` is advisory. A final gate row records one `checks` entry per distinct command and the delivery `product_tree` Git ID. A decision created from a fork uses the next `D<n>`/`P<n>` id and cites `F<n>` in its `by:` field.
+Every `task-` reference must resolve. IDs are permanent slugs, never renumbered. Use one repeatable backticked shell command per task. Optional fields include `expect: red` or `green`, `depends-on: task-id` and `origin: planned|emergent|support`.
+
+Boundaries are comma-separated POSIX paths. Literal paths include descendants. `*`, `?` and `[]` stay within components. `**` spans directories. Prefix creatable paths with `new:`.
+
+Full v3 remains valid. Optional lines by section:
+
+- Goal — `- literal ask: <quote>`, `- review: required` for independent candidate review. Repairs require both `- kind: repair` and `- repair-of: <archived-slug>`. Same gate.
+- Scope — `- out: publication`
+- Charter — `- V4 finish: commit | card`
+- Assumptions — `- A1 | fact | probe:` followed by a backticked read-only command and `| CONFIRMED`
+- Forks — `- F1 | when: condition | a) one b) two | pick: a | by: V6 | reversal: reversible`
+- Decisions and Parked — see [decisions](exec.md#decisions).
+
+Omit `## Binding`. Go writes `branch` and UTC `frozen` once. Any prewritten non-protected branch must match the checkout.
+
+Trust `runs.jsonl` checkpoint, block, amend and unblock records over task marks or advisory `state.json`. Review verdicts bind `product_tree`. Final gate stores its Git ID and one `checks` entry per distinct command.

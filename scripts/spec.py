@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import coordination
 import done
 import evidence
 import gate
@@ -33,20 +34,24 @@ def parser() -> argparse.ArgumentParser:
     cmds = result.add_subparsers(dest="command", required=True)
     names = (
         "next status list diff done push plan-go plan-lint quick "
-        "plan-amend verify decide unblock check review purge doctor learn"
+        "plan-amend claim report verify decide unblock check review purge doctor learn"
     )
     subs = {n: cmds.add_parser(n, parents=[inherited]) for n in names.split()}
+    for cmd in ("claim", "report"):
+        subs[cmd].add_argument("task_id", nargs="?" if cmd == "claim" else None)
+        subs[cmd].add_argument("--ttl", type=int, default=1800)
+        subs[cmd].add_argument("--source")
+        subs[cmd].add_argument("--note")
+        subs[cmd].add_argument("--worker", required=cmd == "claim")
+    subs["claim"].set_defaults(state="running")
+    subs["report"].add_argument("--state", choices=("running", "blocked", "submitted", "released"), required=True)
+    subs["report"].add_argument("--token", required=True)
+    subs["verify"].add_argument("--token")
     subs["next"].add_argument("--task")
-    for cmd, flag in (
-        ("plan-lint", "--static"),
-        ("plan-amend", "--revise"),
-        ("verify", "--all"),
-        ("decide", "--park"),
-        ("check", "--check-only"),
-        ("purge", "--check"),
-        ("doctor", "--fix"),
-    ):
-        subs[cmd].add_argument(flag, action="store_true")
+    flags = "plan-lint:static plan-amend:revise verify:all decide:park check:check-only purge:check doctor:fix"
+    for pair in flags.split():
+        cmd, flag = pair.split(":")
+        subs[cmd].add_argument("--" + flag, action="store_true")
     subs["quick"].add_argument("goal")
     subs["quick"].add_argument("--done")
     subs["quick"].add_argument("--path", action="append", required=True)
@@ -204,7 +209,7 @@ def delivery_check(root: Path, slug: str, args: argparse.Namespace, *, recover: 
 
 
 def emit(args: argparse.Namespace, result: dict) -> None:
-    if args.json:
+    if args.json or args.command in ("claim", "report"):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     gaps = result.get("gaps", [])
@@ -355,8 +360,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "plan-amend":
             amendment = Path(args.file) if Path(args.file).is_absolute() else root / args.file
             result = plan.amend(root, slug, amendment.read_text(encoding="utf-8"), revise=args.revise, by=args.by)
+        elif args.command in ("claim", "report"):
+            result = coordination.update(root, slug, args)
         elif args.command == "verify":
-            result = evidence.run_tasks(root, slug, None if args.all else args.tasks, from_source=args.from_source)
+            result = evidence.run_tasks(
+                root, slug, None if args.all else args.tasks, from_source=args.from_source, token=args.token
+            )
         elif args.command == "unblock":
             result = evidence.unblock_task(root, slug, args.task_id, args.reason)
         elif args.command == "decide":

@@ -131,6 +131,7 @@ def prompt_token(package: Path, brief: dict) -> str:
         "state": brief.get("state"),
         "task": brief.get("task"),
         "ready": brief.get("ready"),
+        "workers": {k: (w["worker"], w["state"], w["note"]) for k, w in brief.get("workers", {}).items()},
         "parked": brief.get("parked"),
         "recovery": brief.get("recovery"),
         "unblock": {key: unblock.get(key) for key in ("task", "reason", "ts")},

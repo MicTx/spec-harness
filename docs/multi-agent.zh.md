@@ -35,17 +35,25 @@ Spec Harness 保持宿主无关，对单智能体与多智能体环境一视同�
 
 ---
 
-## 3. 宿主搭配手册
+## 3. 主会话与多个线程持续协作
 
-### Antigravity（`/swarm`、`/teamwork` / `run_workflow`）
+在绑定工作树运行以下命令。A、B 取两次认领返回的 token。宿主负责启动隔离线程，并把线程标识和工作树绝对路径交给主会话。以下示例中，主会话处理 A，子线程处理 B。
 
-- **配合 `/swarm`**：先运行 `spec.py next --json`，当 `len(parallel_wave) >= 2` 时按波次派发：
-  - 对每个任务调用 `spec.py next --task <id>` 获取冷启动上下文。
-  - 使用 `workspace: "share"`（worktree）或 `workspace: "branch"`（独立克隆）添加 worker，在任务说明中要求其**只修改 `boundary` 内文件**，不要自己运行 `spec.py verify` 或 `git push`。
-  - worker 汇报完成后，协调者在包根目录运行 `spec.py verify <id> --from <worker-workspace>`；若验证失败或产生冲突，将 `runs.jsonl` / `directive` 返回给该 worker 修正后重跑落地。
-- **配合 `run_workflow`（`/teamwork`）**：用 `parallel(...)` 并发执行 `parallel_wave` 中的多个 `agent(...)` 节点，每个节点基于 `spec.py next --task <id>` 工作，汇总返回各工作区路径或分支后再依次调用 `spec.py verify <id> --from <dir|rev>` 落地。
+```sh
+spec.py next --json
+spec.py claim task-a --worker main
+spec.py claim task-b --worker slot-b
+spec.py next --task task-b --json
+spec.py report task-b --token "$B" --worker "$THREAD" --source "$ABS_DIR" --state running
+spec.py verify task-a --token "$A"
+spec.py next --json
+spec.py report task-b --token "$B" --state submitted
+spec.py verify task-b --token "$B"
+spec.py status --json
+```
 
-### Claude Code / 独立 Worktree 子智能体
-
-- 对 `parallel_wave`（`len >= 2`）中的每个任务拉起隔离 worktree 子智能体（`isolation: "worktree"`），提示词中注入 `spec.py next --task <id>` 的输出与硬性 `boundary` 约束，禁止其改动 `.spec/`。
-- 子智能体完成后，主会话依次在包根目录运行 `spec.py verify <id> --from <worktree-path>`（或 `<branch>`）完成验收与 checkpoint，随后通过 `spec.py next` 进入下一波次或 `/spec check`。
+- 省略 `claim` 的任务 ID 时，Spec 在锁内选取第一个可用任务。认领冲突时刷新 `next --json`。主会话每次验收后立即补位。例如 C 只依赖 A，A 通过即可开始 C，无须等待 B。
+- 把 `next --task` 简报交给从当前 HEAD 创建的独立工作树或克隆。子线程只改边界内文件、运行本地测试并报告结果。主会话把宿主事件写入 `report`，使用 `--note` 记录进度或阻塞原因。启动失败时释放认领。没有隔离或授权时按单会话执行。
+- `running`、`blocked`、`submitted` 均占用边界。`released` 立即释放。每次认领或报告默认续期 1800 秒，可用 `--ttl 1..86400` 调整。长任务应提前续期。只有验证通过并生成检查点才解锁依赖。失败时用 `next --task` 读取诊断，交回原线程修复。
+- 会话恢复时读取 `status --json` 的 `workers`，按 worker ID 重新连接。先确认旧线程已停止写入，再释放或接管。过期令牌失效，检查 `source` 或 `previous_source` 并显式选择复用路径。保留原工作树，避免丢失改动。无空闲工作时等待宿主事件。
+- 认领信息仅在共享 Git 目录的 `spec-locks/<slug>.json` 保存，标准包关闭时清理。令牌用于识别过期操作，同仓库进程可读取。独立克隆通过主会话汇报。主会话负责最终 `spec.py check`。
