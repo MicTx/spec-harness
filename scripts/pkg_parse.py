@@ -122,9 +122,7 @@ def amend_authorized(by: str, v2: str) -> bool:
     value = by.strip()
     if not value:
         return False
-    if v2 == "strict":
-        return bool(re.fullmatch(r"user \S.*", value))
-    return bool(re.fullmatch(r"(V[1-7]|F\d+|user .+)", value))
+    return bool(re.fullmatch(r"user \S.*" if v2 == "strict" else r"(V[1-7]|F\d+|user .+)", value))
 
 
 def scope_patterns(spec: str, include: bool = True) -> list[str]:

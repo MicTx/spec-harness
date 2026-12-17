@@ -80,7 +80,7 @@ spec-harness --version        # 查看各宿主已安装版本
 | `/spec run [目标]` | 继续绑定包；小型可逆修复可在当前检出原地验证，不自动提交 |
 | `/spec repair <归档包>` | 以 `kind: repair` 和 `repair-of` 元数据创建普通修复包，再走标准规划与门禁 |
 | `/spec check` | 按[恢复循环](references/exec.md)自行修复和复验，通过后归档并按 V4 交付；`--check-only` 仅诊断 |
-| `/spec push` | 用户明确授权后完成 Git 交付（按当前分支解析已归档包） |
+| `/spec push` | 用户明确授权后完成 Git 交付（按当前分支解析已归档包；无交付包时按主题分批提交推送） |
 | `/spec doctor` | 检查并修复运行时、宿主 hook、旧版 Git hook 与仓库卫生（残留 worktree/忽略规则/freeze） |
 | `/spec status` | 只读状态报告：下一步、最近交付与包数量；未绑定包的分支也能回答 |
 | `/spec purge` | `spec.py purge`：证据记录退出 Git 索引，原文件留本地；`--check` 仅预览 |

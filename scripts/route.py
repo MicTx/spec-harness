@@ -39,6 +39,7 @@ BRIEF_BUDGET = 900
 RECOVERY_PENDING_LIMIT = 5
 RECOVERY_DIRECTIVE_LIMIT = 400
 UNBOUND_NEXT = "No package binds this branch. Run /spec <goal> to plan one; spec.py list has the inventory."
+UNPACKAGED_NEXT = "No package binds this branch: commit themed batches and push each, verifying the remote head."
 
 
 def _gate_action(item: dict) -> str:
@@ -330,9 +331,7 @@ def next_card(
 
 
 def _truncate_line(line: str, limit: int) -> str:
-    if limit <= 0:
-        return ""
-    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+    return "" if limit <= 0 else line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
 def _brief_action(data: dict, limit: int) -> str:

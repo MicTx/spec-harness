@@ -312,8 +312,7 @@ def _is_external_git(args: list[str], cur_dir: Path | None, spec_root: Path | No
             return True
     if work_dir is not None and work_dir.is_dir():
         nearest = _nearest_git_root(work_dir)
-        if nearest is None or nearest != spec_resolved:
-            return True
+        return nearest is None or nearest != spec_resolved
     return False
 
 

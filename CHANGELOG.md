@@ -4,6 +4,14 @@ This file records user-visible behavior changes. For a detailed design or recove
 
 All notable user-facing changes to Spec Harness are recorded here. Internal development records are kept separately from the public documentation. Version numbers follow the [versioning policy](RELEASE.md#versioning-policy).
 
+## [Unreleased]
+
+## [3.7.0] - 2026-12-17
+
+### Added
+
+- `/spec push` no longer fails when no deliverable package binds the branch: it returns `state: unpackaged` and the JSON card lists the dirty `files`, asking the agent to commit them in themed batches and push each. Branches with only quick archives (one or several) are treated the same way; an active package, a local archive that exists only in the primary worktree, or an explicit `--slug <quick>` push still errors.
+
 ## [3.6.0] - 2026-12-16
 
 ### Added

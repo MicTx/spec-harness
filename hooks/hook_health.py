@@ -209,9 +209,7 @@ def _host_root_dir(host: str, home: Path | None) -> Path:
     if host == "dsh":
         return env_root("DSH_HOME", home, ".dsh")
     base = home if home is not None else Path(os.environ.get("HOME", "~")).expanduser()
-    if host == "devin":
-        return base / ".config" / "devin"
-    return base / f".{host}"
+    return base / ".config" / "devin" if host == "devin" else base / f".{host}"
 
 
 def detect_hosts(home: Path | None = None, which=shutil.which) -> list[str]:

@@ -18,7 +18,7 @@ Match goal and branch. Without `.spec/specs/`, start from the goal. Otherwise re
 - `/spec run [goal]` follows `next`. Only explicit small reversible fixes on clean branches without drafts or active work qualify for the uncommitted [two-call quick path](references/exec.md#quick-path).
 - Standard tasks require verified checkpoint commits. Edit only within the ready task's boundary and audit the diff. For `Parallel:` or existing workers, follow [coordination](references/exec.md#standard-path) before editing. Otherwise run `spec.py verify <id>` after editing.
 - For failures, required review or `reset_recommended`, follow [recovery](references/exec.md#delivery-recovery). Preserve acceptance.
-- `/spec check` runs `spec.py check`. Report outcome, evidence and actual finish. `--check-only` diagnoses. `/spec push` retries authorized handoff.
+- `/spec check` runs `spec.py check`. Report outcome, evidence and finish. `--check-only` diagnoses. `/spec push` retries authorized handoff, or commits and pushes an unpackaged diff in themed batches.
 - `/spec status` shows next action and counts. `/spec doctor` diagnoses runtime and hooks. `/spec purge` untracks records, keeps files. `/spec learn [topic]` [distills project knowledge](references/exec.md#learning).
 
 ## Autonomy Contract

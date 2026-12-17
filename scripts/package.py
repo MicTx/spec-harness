@@ -188,6 +188,10 @@ def archived_branch_index(root: Path) -> dict[str, str]:
     return branches
 
 
+class NoArchivedPackage(ValueError):
+    """No archive binds the requested branch; unpackaged work may remain."""
+
+
 def resolve_archived_slug(root: Path, explicit: str | None = None, *, latest_quick: bool = False) -> str:
     if explicit:
         if not SLUG_RE.fullmatch(explicit):
@@ -204,7 +208,7 @@ def resolve_archived_slug(root: Path, explicit: str | None = None, *, latest_qui
     if latest_quick and matches and all("_quick-" in slug for slug in matches):
         return matches[-1]
     if not matches:
-        raise ValueError("no archived package binds the current branch")
+        raise NoArchivedPackage("no archived package binds the current branch")
     raise ValueError("multiple archived packages bind the current branch: " + ", ".join(matches))
 
 

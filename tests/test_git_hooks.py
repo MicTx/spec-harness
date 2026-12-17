@@ -406,8 +406,9 @@ def test_spec_push_reports_no_archived_package_on_main(tmp_path):
         text=True,
     )
 
-    assert result.returncode != 0
-    assert "no archived package binds the current branch" in result.stderr
+    assert result.returncode == 0
+    assert "unpackaged" in result.stdout
+    assert "No package binds this branch" in result.stdout
 
 
 def test_spec_push_reports_multiple_archived_packages(tmp_path):

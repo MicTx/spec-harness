@@ -85,9 +85,7 @@ def snapshot_pending(package: Path, task: dict | None) -> list[str]:
     if not isinstance(task_id, str) or not task_id:
         return []
     state = snapshot_read(package)
-    if _pending_task(state) != task_id:
-        return []
-    return _clean_pending(state.get("pending"))
+    return _clean_pending(state.get("pending")) if _pending_task(state) == task_id else []
 
 
 def snapshot_read(package: Path) -> dict:

@@ -83,9 +83,7 @@ def delivery_receipt(root: Path, slug: str, revision: str = "HEAD") -> tuple[str
     options = ("-1", "--format=%H%x00%B", "--fixed-strings", f"--grep=feat(spec): deliver {slug}", revision)
     commit, _, message = gitx.git(root, "log", *options).stdout.partition("\0")
     match = re.search(r"(?m)^Spec-Proof: ([0-9a-f]{64})$", message)
-    if match and f"Spec: {slug}" in message.splitlines():
-        return commit, match[1]
-    return "", ""
+    return (commit, match[1]) if match and f"Spec: {slug}" in message.splitlines() else ("", "")
 
 
 def _freeze_path(directory: Path) -> Path:

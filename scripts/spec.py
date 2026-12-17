@@ -329,7 +329,23 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         recover = False
         if args.command == "push":
-            slug = package.resolve_archived_slug(root, args.slug)
+            try:
+                slug = package.resolve_archived_slug(root, args.slug, latest_quick=not args.slug)
+            except package.NoArchivedPackage:
+                slug = ""
+            record = package.read_archived_package(root, slug)[:2] if slug else None
+            if record is not None and not args.slug and package.effective_finish(*record)[0] == "worktree":
+                slug = ""
+            if not slug:
+                branch = gitx.branch(root)
+                primary = package.primary_root(root) if local_evidence.is_local(root) else root
+                if any(not e["archived"] and e["branch"] == branch for e in package.inventory(root)):
+                    raise ValueError("no archived package binds the current branch")
+                if primary != root and branch in package.archived_branch_index(primary).values():
+                    raise ValueError(f"archived package for {branch} exists only in the primary worktree {primary}")
+                files = gitx.dirty_paths(root)
+                emit(args, dict(state="unpackaged", slug=branch, files=files, next=route.UNPACKAGED_NEXT))
+                return 0
         elif args.command == "next":
             if args.task:
                 result = route.task_brief(root, package.resolve_slug(root, args.slug), args.task)

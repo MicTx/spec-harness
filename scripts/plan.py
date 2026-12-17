@@ -101,9 +101,7 @@ def _normalise_command_path(token: str) -> str:
         value = value.split("=", 1)[1]
     value = value.removeprefix("./")
     value = value.split("::", 1)[0] if "::" in value else value
-    if not value or value.startswith("-"):
-        return ""
-    return os.path.normpath(value)
+    return os.path.normpath(value) if value and not value.startswith("-") else ""
 
 
 def _command_path_tokens(command: str) -> set[str]:
