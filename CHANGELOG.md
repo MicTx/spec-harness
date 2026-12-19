@@ -6,6 +6,17 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-19
+
+### Added
+
+- Checkpoints and final checks flag patch rejects, editor backups and new broken relative Markdown links in changed files within task scope.
+- Merge and push can reclaim clean, merged worktrees created by any host when the branch binding and delivery receipt match. The doctor report lists retained worktrees and reasons in `preserved_worktrees`.
+
+### Changed
+
+- Cleanup preserves active packages, unsaved local evidence and unrecognized ignored files. The CLI prints cleanup warnings separately from delivery success.
+
 ## [3.7.0] - 2026-12-17
 
 ### Added

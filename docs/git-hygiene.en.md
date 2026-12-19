@@ -84,6 +84,12 @@ python3 scripts/spec.py purge           # Safe git rm -r --cached + info/exclude
 | **Standard `V4=merge`** | Deleted before archive | Deleted after delivery commit | N/A | Removes clean unlocked worktree + `git worktree prune` after merge | Safe `git branch -d` | Untouched |
 | **Standard `V4=push`** | Deleted before archive | Deleted after delivery commit | N/A | Removes clean unlocked worktree + `git worktree prune` after verified push | Safe `git branch -d` | Deletes remote branch |
 
+### Task cleanup
+
+Before each checkpoint, remove temporary files, empty generated directories and obsolete code introduced by the task. Review callers, dependencies, docs and examples before delivery. Automated checks cover changed files within scope and flag patch rejects, editor backups and new broken relative Markdown links. Use project tests to assess unused dependencies, duplicate code and outdated instructions. Preserve and report uncertain files.
+
+Delivery reclaims only the bound branch's checkout. For earlier deliveries, `doctor --fix` scans this repository's linked worktrees across hosts. External checkouts require matching archive binding and a valid HEAD `Spec-Proof` digest. Active packages, unsaved evidence and unrecognized ignored files prevent removal. Cleanup warnings are reported separately from merge success.
+
 ### Safety Invariants
 
 - **Never `--force` a dirty worktree**: any linked worktree with uncommitted or untracked user files is preserved along with its branch and surfaced as a `cleanup` warning.

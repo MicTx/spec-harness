@@ -11,7 +11,9 @@ from contextlib import suppress
 from pathlib import Path
 
 import gitx
+from ledger import archive_digest
 from path_safety import validate_source_tree
+from pkg_parse import PROTECTED, extract_branch
 
 MARKER_NAME = "spec-local-evidence.json"
 EVIDENCE_DIRS = ("specs", "docs", "plans", "archive", "autoplan", "autorun", "artifacts", "cache")
@@ -152,15 +154,9 @@ def purge(root: Path, dry_run: bool = False) -> dict:
     """Report or localize known records, without commits, pushes or history edits."""
     root = gitx.toplevel(root) or root
     tracked, files = _tracked(root), _files(root)
-    report = {
-        "local_mode": is_local(root),
-        "scopes": list(SCOPES),
-        "dry_run": dry_run,
-        "tracked_before": len(tracked),
-        "tracked_after": len(tracked),
-        "files_on_disk": len(files),
-        "bytes_on_disk": sum(p.lstat().st_size for p in files),
-    }
+    report = dict(local_mode=is_local(root), scopes=list(SCOPES), dry_run=dry_run)
+    report.update(tracked_before=len(tracked), tracked_after=len(tracked), files_on_disk=len(files))
+    report["bytes_on_disk"] = sum(p.lstat().st_size for p in files)
     if not dry_run:
         ensure(root)
         report.update(untracked=untrack(root), tracked_after=0, local_mode=True, marker=str(marker_path(root)))
@@ -198,6 +194,41 @@ def sync_archive(root: Path, destination: Path, slug: str) -> str | None:
     return str(target)
 
 
+def removal_warning(primary: Path, wt: Path, branch: str, target: str) -> str:
+    """Require a Spec location or a delivery receipt bound to this checkout, regardless of host."""
+    specs = wt / ".spec/specs"
+    if not branch.startswith("spec/") or wt.parent != (primary / ".spec/worktrees").resolve():
+        message = gitx.stdout(wt, "log", "-1", "--format=%B")
+        claim = re.search(r"(?m)^Spec: ([\w-]+)\nSpec-Proof: ([a-f0-9]{64})$", message)
+        owned = False
+        with suppress(OSError, ValueError):
+            if claim and branch not in PROTECTED and not branch.startswith("release/"):
+                archive = specs / "archive" / claim[1]
+                bound = extract_branch((archive / "spec.md").read_text())
+                owned = bound == branch and archive_digest(archive) == claim[2]
+        if not owned:
+            return "external worktree kept; clean up manually"
+    if gitx.dirty_paths(wt, exclude=()):
+        return "worktree has uncommitted changes"
+    if specs.is_dir() and any(p.is_dir() and p.name != "archive" for p in specs.iterdir()):
+        return "active Spec package"
+    ref = f"refs/heads/{target}"
+    if not target or gitx.git(wt, "merge-base", "--is-ancestor", "HEAD", ref, check=False).returncode:
+        return "worktree is not merged"
+    for name in gitx.git(wt, "ls-files", "-oi", "--exclude-standard", "-z").stdout.split("\0"):
+        if not name or name.startswith((".spec/cache/", ".pytest_cache/", ".ruff_cache/")):
+            continue
+        if name.endswith(".pyc") and Path(name).parent.name == "__pycache__":
+            continue
+        src, dst = wt / name, primary / name
+        if name.startswith(".spec/specs/archive/") and dst.is_file() and src.is_file() and src.resolve() == src:
+            source, saved = src.read_bytes(), dst.read_bytes()
+            if dst.resolve() == dst and (saved == source or src.name == "runs.jsonl" and saved.startswith(source)):
+                continue
+        return f"ignored local file: {name}"
+    return ""
+
+
 def _scan_hygiene(top: Path, primary: Path, common: Path):
     cur = gitx.worktrees(top)
     dirs = [e["path"] / ".spec/specs" for e in cur if (e["path"] / ".spec/specs").is_dir()]
@@ -210,20 +241,16 @@ def _scan_hygiene(top: Path, primary: Path, common: Path):
             if re.sub(r"\[(.)\]", r"\1", m[1]) not in active:
                 dead.append(ln)
     prunable = [str(e["path"]) for e in cur if e.get("prunable")]
-    wt_root, target, stale_wts = (primary / ".spec/worktrees").resolve(), gitx.default_branch(primary), []
-    for e in cur:
+    target, stale_wts, kept = gitx.default_branch(primary), [], {}
+    for e in cur[1:]:
         wt, ref = e["path"].resolve(), e["branch"]
-        if wt == top or wt.parent != wt_root or e.get("locked") or e.get("prunable") or not target or not wt.is_dir():
+        if wt == top or e.get("locked") or e.get("prunable") or not wt.is_dir():
             continue
-        if ref.startswith("refs/heads/spec/"):
-            br, sp = ref[11:], wt / ".spec/specs"
-            busy = sp.is_dir() and any(p.is_dir() and p.name != "archive" for p in sp.iterdir())
-            if (
-                not busy
-                and not gitx.dirty_paths(wt, exclude=())
-                and not gitx.git(primary, "merge-base", "--is-ancestor", br, target, check=False).returncode
-            ):
-                stale_wts.append((wt, br))
+        if ref.startswith("refs/heads/") and ref[11:] != target:
+            if reason := removal_warning(primary, wt, ref[11:], target):
+                kept[str(wt)] = reason
+            else:
+                stale_wts.append((wt, ref[11:]))
     freezes, stale_frz = common / "spec-freezes", []
     archive_roots = {*(d / "archive" for d in dirs), primary / ".spec/specs/archive"}
     for p in sorted(freezes.iterdir()) if freezes.is_dir() else ():
@@ -238,7 +265,7 @@ def _scan_hygiene(top: Path, primary: Path, common: Path):
             )
         ):
             stale_frz.append(p)
-    return missing, dead, prunable, stale_wts, stale_frz
+    return missing, dead, prunable, stale_wts, stale_frz, kept
 
 
 def audit_hygiene(root: Path, *, fix: bool = False) -> dict:
@@ -246,31 +273,33 @@ def audit_hygiene(root: Path, *, fix: bool = False) -> dict:
     if (top := gitx.toplevel(root)) is None or (common := _common_dir(top)) is None:
         return {"applicable": False, "clean": True}
     primary = entries[0]["path"].resolve() if (entries := gitx.worktrees(top)) else top
-    if not any(p.exists() for p in (primary / ".spec", top / ".spec", common / "spec-freezes")):
+    if not (common / "spec-freezes").exists() and not any((e["path"] / ".spec").is_dir() for e in entries):
         return {"applicable": False, "clean": True}
-    missing, dead, prunable, stale_wts, stale_frz = _scan_hygiene(top, primary, common)
+    missing, dead, prunable, stale_wts, stale_frz, kept = _scan_hygiene(top, primary, common)
     fixed: dict[str, list[str]] = {}
     if fix:
         if missing and ensure_runtime_ignores(top):
             fixed["runtime_ignores"] = list(missing)
         if dead and _edit_exclude(top, drop=set(dead)):
             fixed["stale_quick_excludes"] = list(dead)
-        done_wts = [
-            str(wt)
-            for wt, br in stale_wts
-            if not gitx.git(primary, "worktree", "remove", str(wt), check=False).returncode
-            and (gitx.git(primary, "branch", "-d", br, check=False) or True)
-        ]
-        if done_wts:
-            fixed["removed_worktrees"] = done_wts
-        if (prunable or done_wts) and not gitx.git(primary, "worktree", "prune", check=False).returncode and prunable:
+        for wt, br in stale_wts:
+            if gitx.branch(wt) != br or removal_warning(primary, wt, br, gitx.default_branch(primary)):
+                continue
+            if not gitx.git(primary, "worktree", "remove", str(wt), check=False).returncode:
+                fixed.setdefault("removed_worktrees", []).append(str(wt))
+                if gitx.git(primary, "branch", "-d", br, check=False).returncode:
+                    fixed.setdefault("retained_branches", []).append(br)
+        if prunable and not gitx.git(primary, "worktree", "prune", check=False).returncode:
             fixed["pruned_worktrees"] = list(prunable)
         if done_frz := [p.name for p in stale_frz if not p.unlink()]:
             fixed["removed_freezes"] = done_frz
         for d in (primary / ".spec/worktrees", common / "spec-freezes"):
             with suppress(OSError):
                 d.rmdir()
-        missing, dead, prunable, stale_wts, stale_frz = _scan_hygiene(top, primary, common)
+        missing, dead, prunable, stale_wts, stale_frz, kept = _scan_hygiene(top, primary, common)
     issues = {"missing_runtime_ignores": missing, "stale_quick_excludes": dead, "prunable_worktrees": prunable}
     issues.update(stale_worktrees=[str(w) for w, _ in stale_wts], stale_freezes=[p.name for p in stale_frz])
-    return {"applicable": True, "clean": not any(issues.values()), **issues, **({"fixed": fixed} if fix else {})}
+    report = dict(applicable=True, clean=not any(issues.values()), **issues)
+    if kept:
+        report["preserved_worktrees"] = kept
+    return dict(report, fixed=fixed) if fix else report

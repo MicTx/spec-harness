@@ -79,6 +79,13 @@ def checkpoint_receipt(slug: str, row: dict) -> str:
     return record_digest([slug, {key: value for key, value in row.items() if key != "checkpoint"}])
 
 
+def archive_digest(directory: Path) -> str:
+    names = ("spec.md", "tasks.md", "completion-summary.md")
+    files = [(directory / name).read_text(encoding="utf-8") for name in names]
+    ledger = [row for row in runs(directory) if row.get("kind") not in {"delivery", "handoff"}]
+    return record_digest([directory.name, files, ledger])
+
+
 def delivery_receipt(root: Path, slug: str, revision: str = "HEAD") -> tuple[str, str]:
     options = ("-1", "--format=%H%x00%B", "--fixed-strings", f"--grep=feat(spec): deliver {slug}", revision)
     commit, _, message = gitx.git(root, "log", *options).stdout.partition("\0")

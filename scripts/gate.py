@@ -7,13 +7,14 @@ from pathlib import Path
 
 import gitx
 import local_evidence
+from ledger import archive_digest
 
 # isort: off
 from package import append_run, candidate_product_tree, changed_paths, criteria, dependency_errors, extract_branch
 from package import foreign_index_paths, frozen_commands as freeze_errors, latest_gate, now, package_baseline
 from package import package_kind, package_review_required, parse_tasks, path_matches, pending_parked, product_delta
-from package import product_path, read_package, record_digest, refresh_product_tree, runs, task_records  # isort: skip
-from package import tree_fingerprint, verify_groups  # isort: skip
+from package import product_path, read_package, refresh_product_tree, runs, task_records  # isort: skip
+from package import cleanup_issues, tree_fingerprint, verify_groups  # isort: skip
 # isort: on
 
 
@@ -114,6 +115,9 @@ def compute(
     keys = [key for key, _, _ in proof]
     if not records or not proof or len(keys) != len(set(keys)) or any(t not in ids for _, _, t in proof):
         items.append(finding("plan-integrity", "criteria or task graph is incomplete", action="restore-plan"))
+    if has_git:
+        scope = [g for task in records for g in task.globs]
+        items.extend(finding("cleanup", msg) for msg in cleanup_issues(root, baseline.get("head") or "HEAD", scope))
     if quick:
         if len(records) != 1 or len(proof) != 1 or package_kind(spec) != "quick" or snapshot is None:
             return add(result, *items, finding("plan-integrity", "invalid quick plan", action="restore-plan"))
@@ -165,13 +169,6 @@ def proof_findings(records: list, checks: object) -> list[dict]:
         if type(check.get("exit")) is not int or check["exit"] != 0
         for task in check["tasks"]
     ]
-
-
-def archive_digest(directory: Path) -> str:
-    names = ("spec.md", "tasks.md", "completion-summary.md")
-    files = [(directory / name).read_text(encoding="utf-8") for name in names]
-    ledger = [row for row in runs(directory) if row.get("kind") not in {"delivery", "handoff"}]
-    return record_digest([directory.name, files, ledger])
 
 
 def archive_proof_errors(directory: Path, spec: str, tasks: str, staged_tree: str, receipt: str) -> list[str]:

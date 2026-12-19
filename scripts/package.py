@@ -9,6 +9,7 @@ import re
 import stat
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import gitx
 import ledger
@@ -370,12 +371,28 @@ def changed_paths(root: Path, base: str | None = None) -> list[str]:
     """Include checkpointed changes from *base*, plus untracked files."""
     args = ["diff", "--name-only", "--no-renames", "-z", base or "HEAD"]
     tracked = [os.fsdecode(name) for name in gitx.git(root, *args, check=False, text=False).stdout.split(b"\0") if name]
-    untracked = [
-        os.fsdecode(name)
-        for name in gitx.git(root, "ls-files", "--others", "--exclude-standard", "-z", text=False).stdout.split(b"\0")
-        if name
-    ]
-    return sorted(set(tracked + untracked))
+    others = gitx.git(root, "ls-files", "--others", "--exclude-standard", "-z", text=False).stdout
+    return sorted(set(tracked).union(os.fsdecode(n) for n in others.split(b"\0") if n))
+
+
+def cleanup_issues(root: Path, base: str, patterns) -> list[str]:
+    """Inspect only changed product files owned by this task, never unlink user data."""
+    issues = []
+    for name in changed_paths(root, base):
+        if not product_path(os.fsencode(name)) or not any(path_matches(name, g) for g in patterns):
+            continue
+        path = root / name
+        if not path.is_file() or path.resolve() != path:
+            continue
+        if name.endswith((".rej", ".orig", ".swp", "~")) or path.name == ".DS_Store":
+            issues.append(f"cleanup required: {name}")
+        if path.suffix.lower() == ".md":
+            old = gitx.git(root, "show", f"{base}:{name}", check=False).stdout
+            text = re.sub(r"(?ms)^```.*?^```[ \t]*$|`[^`\n]*`", "", path.read_text(errors="replace"))
+            for link in re.findall(r"\]\(([^/\s:#?)][^\s:#?)]*)(?:[#?][^)]*)?\)", text):
+                if f"]({link}" not in old and not (path.parent / unquote(link)).exists():
+                    issues.append(f"broken local link in {name}: {link}")
+    return issues
 
 
 def revision_summary(root: Path, slug: str) -> dict:
@@ -477,6 +494,8 @@ def checkpoint_paths(root: Path, slug: str, patterns: tuple[str, ...]) -> tuple[
 
 
 def checkpoint_commit(root: Path, slug: str, title: str, patterns: tuple[str, ...] = (), *, receipt: str = "") -> str:
+    if issues := cleanup_issues(root, gitx.head(root), patterns):
+        raise ValueError("; ".join(issues))
     paths, local = checkpoint_paths(root, slug, patterns)
     if local:
         local_evidence.ensure(root)

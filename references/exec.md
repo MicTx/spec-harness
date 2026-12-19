@@ -1,5 +1,7 @@
 # Execution
 
+Before verify, remove task debris and empty generated directories. Before check, audit scoped files, callers, dependencies and docs for obsolete code, duplication and stale links. Fix proven leftovers, preserve uncertain files and report them. Rerun checks after cleanup.
+
 Run commands in the bound checkout. Brackets denote optional arguments. Replace placeholders and choose one value per option.
 
 ## Quick path

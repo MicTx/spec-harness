@@ -86,6 +86,12 @@ python3 scripts/spec.py purge           # 等价于安全版 git rm -r --cached 
 | **Standard `V4=merge`** | 归档前删除 | 交付提交后删除 | 不适用 | 合并成功后移除干净且未锁定的 worktree + `git worktree prune` | `git branch -d` 安全删除 | 不触碰 |
 | **Standard `V4=push`** | 归档前删除 | 交付提交后删除 | 不适用 | 推送校验成功后移除干净且未锁定的 worktree + `git worktree prune` | `git branch -d` 安全删除 | 删除远端交付分支 |
 
+### 任务范围清理
+
+提交检查点前，清理本次产生的临时文件、空目录和失效代码。交付前再核对调用方、依赖、说明与示例。自动检查仅覆盖任务范围内的改动，会拦截补丁残留、编辑器备份和新增的失效 Markdown 相对链接。语义过时、重复实现和依赖是否仍在使用，由执行者结合项目测试判断。无法确认归属时保留文件并报告。
+
+交付时只回收当前分支的关联工作树。事后用 `doctor --fix` 扫描本仓库中各宿主注册的工作树。外部工作树须有与分支匹配的归档，且 HEAD 的 `Spec-Proof` 与归档摘要一致。活跃包、未保存到主工作树的本地证据、未知的 Git 忽略文件都会阻止回收。清理警告与合并结果分别报告。
+
 ### 安全红线
 
 - **绝不 `--force` 删除脏 worktree**：若 linked worktree 中存在未提交或未追踪的用户文件，Harness 保留该目录与对应分支，并在输出中报告 `cleanup` 警告。
@@ -101,7 +107,7 @@ python3 scripts/spec.py doctor          # 只读审计（宿主 Hook、旧版 Gi
 python3 scripts/spec.py doctor --fix    # 自动修复缺失的 info/exclude、prune 元数据、清理已合并且干净未锁定的 worktree 与孤儿标准 freeze
 ```
 
-`doctor --fix` 严格保留三类工作树：含未提交改动的脏 worktree、尚未合并到主干的分支 worktree、以及被 `git worktree lock` 锁定的 worktree；同时保留所有活跃包及 quick 归档收据对应的 freeze 文件。
+`doctor --fix` 还会保留以下工作树：含未提交改动的脏 worktree、尚未合并到主干的分支 worktree、以及被 `git worktree lock` 锁定的 worktree；同时保留所有活跃包及 quick 归档收据对应的 freeze 文件。
 
 ### 推荐的全局 Git 配置
 

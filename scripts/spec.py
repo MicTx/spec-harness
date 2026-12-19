@@ -212,6 +212,8 @@ def emit(args: argparse.Namespace, result: dict) -> None:
     if args.json or args.command in ("claim", "report"):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
+    for warning in result.get("push", result).get("warnings", []):
+        print(warning, file=sys.stderr)
     gaps = result.get("gaps", [])
     for gap in gaps[:4]:
         who = f"[{gap['task']}] " if gap.get("task") else ""
@@ -402,15 +404,9 @@ def main(argv: list[str] | None = None) -> int:
                 package.append_run(handoff_dir, {"kind": "handoff", "finish": finish_mode, "ts": package.now()})
             result["next"] = route.completion_card(slug, finish_mode)
         emit(args, result)
-        return (
-            0
-            if (
-                result.get("passed", False)
-                if args.command == "check" and args.check_only
-                else result.get("ready", result.get("passed", True))
-            )
-            else 1
-        )
+        if args.command == "check" and args.check_only:
+            return int(not result.get("passed"))
+        return int(not result.get("ready", result.get("passed", True)))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
