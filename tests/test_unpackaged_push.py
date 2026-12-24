@@ -245,6 +245,14 @@ def test_prepared_push_preserves_ignored_user_data_in_external_worktree(tmp_path
     assert gitx.branch(worktree) == branch
     assert local_file.read_text() == "LOCAL_FIXTURE=yes\n"
 
+    hook = remote / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\ncat >> review-receive.log\n")
+    hook.chmod(0o755)
+    retried = _ok(cli(worktree, "push", "--prepared"))
+    assert retried["head"] == result["head"]
+    assert not (remote / "review-receive.log").exists()
+    assert local_file.read_text() == "LOCAL_FIXTURE=yes\n"
+
 
 def test_prepared_push_on_default_branch_preserves_it(tmp_path):
     _unpackaged_repo(tmp_path)
@@ -260,6 +268,30 @@ def test_prepared_push_on_default_branch_preserves_it(tmp_path):
     assert result["pushed"] and not result["merged"]
     assert gitx.branch(tmp_path) == gitx.branch(remote) == "main"
     assert gitx.head(remote) == source
+
+
+@pytest.mark.parametrize("keep_worktree", [False, True])
+def test_prepared_default_push_reclaims_only_proven_history(tmp_path, keep_worktree):
+    _unpackaged_repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    started_package(tmp_path)
+    _ok(cli(tmp_path, "verify", "task-value"))
+    _ok(cli(tmp_path, "check"))
+    branch, tip = gitx.branch(tmp_path), gitx.head(tmp_path)
+    git(tmp_path, "checkout", "main")
+    git(tmp_path, "merge", "--no-ff", "-m", "integrate fixture", branch)
+    unrelated = "spec/2026-11-10_missing-proof"
+    git(tmp_path, "branch", unrelated, tip)
+    path = tmp_path / ".spec" / "worktrees" / SLUG
+    if keep_worktree:
+        git(tmp_path, "worktree", "add", str(path), branch)
+        git(tmp_path, "worktree", "lock", str(path))
+
+    result = _ok(cli(tmp_path, "push", "--prepared"))
+    assert result["head"] == gitx.head(remote)
+    assert gitx.stdout(tmp_path, "branch", "--list", unrelated)
+    assert bool(gitx.stdout(tmp_path, "branch", "--list", branch)) == keep_worktree
+    assert path.exists() == keep_worktree
 
 
 @pytest.mark.parametrize("reject", ["main", "delete"])

@@ -31,8 +31,7 @@ def is_evidence_path(path: str) -> bool:
 
 
 def _common_dir(root: Path) -> Path | None:
-    raw = gitx.git(root, "rev-parse", "--git-common-dir", check=False).stdout.strip()
-    return (root / raw).resolve() if raw else None
+    return (root / raw).resolve() if (raw := gitx.stdout(root, "rev-parse", "--git-common-dir", check=False)) else None
 
 
 def marker_path(root: Path) -> Path | None:
@@ -75,9 +74,7 @@ def _edit_exclude(root: Path, add: tuple[str, ...] = (), drop: set[str] = set(),
             exclude.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
         return [ln for ln in lines if ln in drop]
     if missing := [ln for ln in add if ln not in lines]:
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        prefix = "\n" if original and not original.endswith("\n") else ""
-        exclude.write_text(original + prefix + "\n".join(missing) + "\n", encoding="utf-8")
+        gitx.append_exclude_lines(exclude, original, missing)
     return missing
 
 
@@ -206,11 +203,10 @@ def _save_quick_receipt(root: Path, primary: Path, archive: Path) -> None:
     if len(lines) < 2 or lines[-1] != archive_digest(archive):
         raise ValueError(f"Quick archive receipt mismatch: {slug}")
     ignore_package(primary, slug, archived=True)
-    if saved.exists():
-        if saved.read_text(encoding="ascii") != proof:
-            raise ValueError(f"Quick receipt already exists: {saved}")
-    else:
+    if not saved.exists():
         atomic_write_text(saved, proof, replace=False)
+    elif saved.read_text(encoding="ascii") != proof:
+        raise ValueError(f"Quick receipt already exists: {saved}")
 
 
 def preserve_quick_archives(wt: Path) -> None:
@@ -224,17 +220,18 @@ def preserve_quick_archives(wt: Path) -> None:
 def removal_warning(primary: Path, wt: Path, branch: str, target: str, *, prepared: bool = False) -> str:
     specs = wt / ".spec/specs"
     managed = branch.startswith("spec/") and wt.parent == (primary / ".spec/worktrees").resolve()
-    if not (managed or prepared and not branch.startswith("release/")):
+    release = branch.startswith("release/")
+    owned = managed or prepared and not release
+    if not owned and branch not in PROTECTED and not release:
         message = gitx.stdout(wt, "log", "-1", "--format=%B")
         claim = re.search(r"(?m)^Spec: ([\w-]+)\nSpec-Proof: ([a-f0-9]{64})$", message)
-        owned = False
-        with suppress(OSError, ValueError):
-            if claim and branch not in PROTECTED and not branch.startswith("release/"):
+        if claim:
+            with suppress(OSError, ValueError):
                 archive = specs / "archive" / claim[1]
                 bound = extract_branch((archive / "spec.md").read_text())
                 owned = bound == branch and archive_digest(archive) == claim[2]
-        if not owned:
-            return "external worktree kept; clean up manually"
+    if not owned:
+        return "external worktree kept; clean up manually"
     if gitx.dirty_paths(wt, exclude=()):
         return "worktree has uncommitted changes"
     if specs.is_dir() and any(p.is_dir() and p.name != "archive" for p in specs.iterdir()):

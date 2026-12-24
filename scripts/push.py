@@ -40,19 +40,17 @@ def _branch_entries(worktrees: list[dict], branch: str) -> list[dict]:
 def _target_worktree(root: Path, branch: str, target: str) -> Path | None:
     if branch == target or not (worktrees := gitx.worktrees(root)):
         raise ValueError(f"cannot resolve worktrees for delivery from {branch} into {target}")
-
     delivery_entries, target_entries = (_branch_entries(worktrees, name) for name in (branch, target))
     for role, name, entries in (("delivery", branch, delivery_entries), ("target", target, target_entries)):
         if len(entries) > 1:
             paths = ", ".join(str(e["path"]) for e in entries)
             raise ValueError(f"multiple worktrees are bound to {role} branch {name}: {paths}")
-    delivery = delivery_entries[0]["path"] if delivery_entries else None
-    current = gitx.toplevel(root)
-    if not delivery or current != delivery.resolve():
-        raise ValueError(f"delivery must run from the bound worktree {delivery}; current worktree is {current}")
+    delivery = delivery_entries[0]["path"].resolve() if delivery_entries else None
+    if delivery != gitx.toplevel(root) or not delivery:
+        raise ValueError(f"delivery must run from the bound worktree {delivery}; current worktree is {root}")
     target_worktree = target_entries[0]["path"] if target_entries else None
     primary = worktrees[0]["path"].resolve()
-    if not target_worktree and current != primary and current.parent != (primary / ".spec/worktrees").resolve():
+    if not target_worktree and delivery != primary and delivery.parent != (primary / ".spec/worktrees").resolve():
         detail = f"cannot switch external worktree {delivery} to {target}; check out {target} in {primary} first"
         raise HandoffBlocked("external-worktree", detail)
     if target_worktree and (dirty := _dirty(target_worktree, f"{target}...{branch}")):
@@ -64,50 +62,87 @@ def _target_worktree(root: Path, branch: str, target: str) -> Path | None:
 def _cleanup_delivery(
     anchor: Path, branch: str, *, delivered: tuple[Path, str] | None = None, prepared: bool = False
 ) -> tuple[list[dict], list[str]]:
-    worktrees, removed = gitx.worktrees(anchor), []
-    current, target = gitx.toplevel(anchor), gitx.branch(anchor)
-    verified = prepared and delivered is not None
+    worktrees, removed = gitx.worktrees(anchor, check=True), []
+    primary, target = worktrees[0]["path"].resolve(), gitx.branch(anchor)
     for entry in _branch_entries(worktrees[1:], branch):
         path = entry["path"].resolve()
-        if path == current:
+        if path == anchor.resolve():
             continue
         try:
+            if entry.get("locked") or entry.get("prunable"):
+                raise ValueError("worktree is locked or unavailable")
             if delivered:
-                if (path, gitx.head(path)) != delivered or gitx.branch(path) != branch:
+                if (path, entry.get("head")) != delivered:
                     raise ValueError("delivery worktree changed before cleanup")
                 local_evidence.preserve_quick_archives(path)
-            primary = worktrees[0]["path"].resolve()
-            warning = local_evidence.removal_warning(primary, path, branch, target, prepared=verified)
+            if _branch_entries(gitx.worktrees(anchor, check=True), branch) != [entry]:
+                raise ValueError("worktree changed before cleanup")
+            warning = local_evidence.removal_warning(
+                primary, path, branch, target, prepared=prepared and bool(delivered)
+            )
+            if not warning:
+                gitx.git(anchor, "worktree", "remove", str(path))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            warning = str(exc)
-        if not warning and (res := gitx.git(anchor, "worktree", "remove", str(path), check=False)).returncode:
-            warning = res.stderr.strip() or "worktree remove failed"
+            warning = (getattr(exc, "stderr", None) or "").strip() or str(exc)
         removed.append(dict(path=str(path), removed=not warning, **({"warning": warning} if warning else {})))
-    gitx.git(anchor, "worktree", "prune", check=False)
     with suppress(OSError):
-        (anchor / ".spec" / "worktrees").rmdir()
+        (anchor / ".spec/worktrees").rmdir()
     warnings = [f"cleanup: {r['path']}: {r['warning']}" for r in removed if not r["removed"]]
-    if not warnings and (res := gitx.git(anchor, "branch", "-d", branch, check=False)).returncode:
-        warnings.append(f"cleanup: {branch}: {res.stderr.strip()}")
+    if not warnings:
+        tip = delivered[1] if delivered else ""
+        res = _delete_local(anchor, branch, tip) if tip else gitx.git(anchor, "branch", "-d", branch, check=False)
+        if res.returncode:
+            warnings.append(f"cleanup: {branch}: {res.stderr.strip()}")
     return removed, warnings
+
+
+def _delete_local(root: Path, branch: str, tip: str) -> subprocess.CompletedProcess:
+    # The local receive-pack applies the lease and rejects a checked-out ref.
+    ref = f"refs/heads/{branch}"
+    receive = "git -c receive.denyCurrentBranch=refuse -c receive.denyDeleteCurrent=refuse receive-pack"
+    options = (f"--receive-pack={receive}", f"--force-with-lease={ref}:{tip}")
+    return gitx.git(root, "send-pack", *options, str(root), f":{ref}", check=False)
+
+
+def _cleanup_history(root: Path, head: str, *, skip: str = "") -> list[str]:
+    warnings = []
+    primary = package.primary_root(root)
+    guarded = {item["branch"] for item in package.inventory(primary, include_archived=False)}
+    guarded.update(entry["branch"].removeprefix("refs/heads/") for entry in gitx.worktrees(root, check=True))
+    fields = "--format=%(refname) %(objectname) %(symref)"
+    refs = gitx.stdout(root, "for-each-ref", fields, "--merged", head, "refs/heads/spec/")
+    for line in refs.splitlines():
+        ref, tip, *symbolic = line.split()
+        branch = ref.removeprefix("refs/heads/")
+        if branch == skip:
+            continue
+        slug = branch.removeprefix("spec/")
+        try:
+            if symbolic or branch in guarded or not package.SLUG_RE.fullmatch(slug):
+                raise ValueError("protected ref or unverified Spec branch kept")
+            _check_archive(primary, slug, branch, tip, False, history=True)
+            if (result := _delete_local(root, branch, tip)).returncode:
+                raise ValueError(result.stderr.strip() or "local ref deletion failed")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            warnings.append(f"cleanup: {branch} at {tip}: {exc}")
+    return warnings
 
 
 def _destination(root: Path, *, require_remote: bool) -> tuple[str, str]:
     remotes = gitx.stdout(root, "remote").splitlines()
-    if not remotes and require_remote:
-        raise HandoffBlocked("remote-missing", "no Git remote is configured")
     remote = "origin" if "origin" in remotes else next(iter(remotes), "")
     if remote:
         try:
             result = gitx.git(root, "ls-remote", "--symref", remote, "HEAD", check=False, timeout=20, remote=True)
         except subprocess.TimeoutExpired as exc:
             raise HandoffBlocked("remote-unavailable", "Git remote HEAD lookup timed out") from exc
-        if result.returncode == 0:
-            for line in result.stdout.splitlines():
-                if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
-                    return remote, line.removeprefix("ref: refs/heads/").removesuffix("\tHEAD")
+        for line in result.stdout.splitlines() if result.returncode == 0 else ():
+            if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+                return remote, line[16:-5]
     if require_remote:
-        raise HandoffBlocked("remote-unavailable", "Git remote HEAD is unavailable or has no default branch")
+        if remote:
+            raise HandoffBlocked("remote-unavailable", "Git remote HEAD is unavailable or has no default branch")
+        raise HandoffBlocked("remote-missing", "no Git remote is configured")
     if default := gitx.default_branch(root):
         return remote, default
     raise HandoffBlocked("target-unknown", "cannot resolve the delivery main branch")
@@ -125,20 +160,19 @@ def preflight(root: Path, slug: str, spec_text: str, globs: list[str]) -> None:
     finish, _ = package.effective_finish(package.package_dir(root, slug), spec_text)
     _, target = _destination(root, require_remote=finish == "push")
     _target_worktree(root, branch, target)
-    scope = [*globs, f".spec/specs/{slug}"]
-    residual = [path for path in _dirty(root) if not any(path_matches(path, pattern) for pattern in scope)]
-    if residual:
+    scope = (*globs, f".spec/specs/{slug}")
+    if residual := [path for path in _dirty(root) if not any(path_matches(path, pattern) for pattern in scope)]:
         paths = ", ".join(residual[:10])
         raise HandoffBlocked("residual-dirty", f"delivery would leave changes outside task boundary: {paths}")
 
 
-def _check_archive(root: Path, slug: str, branch: str, source: str, pushing: bool) -> Path:
+def _check_archive(root: Path, slug: str, branch: str, source: str, pushing: bool, *, history: bool = False) -> Path:
     archive, spec, tasks = package.read_archived_package(root, slug)
     if package.package_kind(spec) == "quick":
         raise ValueError("quick delivery has no commit to merge or push")
     _check_binding(branch, package.extract_branch(spec))
-    commit, receipt = package.delivery_receipt(root, slug)
-    if receipt or package.latest_gate(archive, execution=True).get("product_tree"):
+    commit, receipt = package.delivery_receipt(root, slug, source)
+    if history or receipt or package.latest_gate(archive, execution=True).get("product_tree"):
         if not receipt or commit != source:
             raise ValueError("the branch tip has no verified delivery receipt for this package")
         tree = package.staged_product_tree(root, revision=commit)
@@ -153,7 +187,7 @@ def _check_archive(root: Path, slug: str, branch: str, source: str, pushing: boo
 
 
 def _remote_head(root: Path, remote: str, ref: str) -> str:
-    return gitx.git(root, "ls-remote", "--refs", remote, ref, remote=True).stdout.partition("\t")[0]
+    return gitx.git(root, "ls-remote", "--refs", remote, ref, remote=True, timeout=20).stdout.partition("\t")[0]
 
 
 def _push_head(root: Path, remote: str, branch: str, head: str) -> None:
@@ -180,42 +214,54 @@ def _deliver(root: Path, slug: str | None, push_enabled: bool) -> dict:
         archive = package.primary_root(root) / archive.relative_to(root) if local_evidence.is_local(root) else None
     remote, target = _destination(root, require_remote=push_enabled)
     direct = slug is None and (branch == target or branch in package.PROTECTED)
+    upstream = _remote_head(root, remote, f"refs/heads/{branch if direct else target}") if push_enabled else ""
+    outgoing = f"{upstream}..{source}"
+    published = bool(upstream and not direct and not gitx.stdout(root, "rev-list", "-n", "1", outgoing))
     if slug is None:
-        upstream = _remote_head(root, remote, f"refs/heads/{branch if direct else target}")
         base = gitx.stdout(root, "merge-base", source, upstream or f"refs/heads/{target}")
         if issues := package.cleanup_issues(root, base, ("**",)):
             raise ValueError("\n".join(issues))
     target_wt = None if direct else _target_worktree(root, branch, target)
-    if push_enabled:
+    if push_enabled and not published:
         _push_head(root, remote, branch, source)
     if direct:
-        return dict(branch=branch, target=branch, head=source, merged=False, pushed=push_enabled)
+        warnings = _cleanup_history(root, source) if push_enabled and branch == target else []
+        result = dict(branch=branch, target=branch, head=source, merged=False, pushed=push_enabled)
+        return dict(result, warnings=warnings) if warnings else result
     if gitx.head(root) != source or gitx.branch(root) != branch or _dirty(root):
         raise ValueError("Review the delivery checkout before retrying. It changed during publication.")
     merge_wt = target_wt or root
     try:
         if target_wt is None:
             gitx.git(merge_wt, "checkout", "--no-overwrite-ignore", target)
-        title = f"Merge Spec delivery {slug or branch}"
-        gitx.git(merge_wt, "merge", "--no-ff", "--no-overwrite-ignore", "-m", title, source)
-        head = gitx.head(merge_wt)
+        head = upstream
+        if not published:
+            title = f"Merge Spec delivery {slug or branch}"
+            gitx.git(merge_wt, "merge", "--no-ff", "--no-overwrite-ignore", "-m", title, source)
+            head = gitx.head(merge_wt)
         if push_enabled:
-            _push_head(merge_wt, remote, target, head)
-            lease = f"--force-with-lease=refs/heads/{branch}:{source}"
-            deleted = gitx.git(merge_wt, "push", lease, remote, f":refs/heads/{branch}", check=False, remote=True)
-            if deleted.returncode:
-                raise ValueError(f"Pushed {target} but could not delete remote {branch}.\n{deleted.stderr.strip()}")
-        if gitx.stdout(root, "rev-parse", f"refs/heads/{branch}") != source:
-            raise ValueError(f"Review the new head before retrying. {branch} advanced during delivery.")
+            if not published:
+                _push_head(merge_wt, remote, target, head)
+            elif _remote_head(merge_wt, remote, f"refs/heads/{target}") != head:
+                raise ValueError(f"Remote {target} changed before cleanup; reverify the published head.")
+            ref = f"refs/heads/{branch}"
+            if _remote_head(merge_wt, remote, ref):
+                lease = f"--force-with-lease={ref}:{source}"
+                deleted = gitx.git(merge_wt, "push", lease, remote, f":{ref}", check=False, remote=True)
+                if deleted.returncode:
+                    message = f"Pushed {target} at {head} but could not delete remote {branch} at {source}."
+                    raise ValueError(f"{message}\n{deleted.stderr.strip()}")
     except Exception:
         # Abort an incomplete merge; leave a completed merge for a push retry.
         gitx.git(merge_wt, "merge", "--abort", check=False)
         if target_wt is None and gitx.branch(root) == target:
             gitx.git(root, "checkout", "--no-overwrite-ignore", branch, check=False)
         raise
-    if archive and archive.is_dir():
+    if archive and archive.is_dir() and not (push_enabled and package.handoff_completed(archive, "push")):
         finish = "push" if push_enabled else "merge"
         package.append_run(archive, {"kind": "handoff", "finish": finish, "ts": package.now()})
     removed, warnings = _cleanup_delivery(merge_wt, branch, delivered=(root.resolve(), source), prepared=slug is None)
+    if push_enabled:
+        warnings.extend(_cleanup_history(merge_wt, head, skip=branch))
     cleanup = {key: value for key, value in dict(worktrees=removed, warnings=warnings).items() if value}
     return dict(branch=branch, target=target, merged=True, pushed=push_enabled, head=head, **cleanup)

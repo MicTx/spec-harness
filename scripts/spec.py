@@ -273,11 +273,10 @@ def _emit_learn(args: argparse.Namespace, result: dict) -> None:
         print(f"learn apply: {skill} ({state}) -> {result.get('path', '')}")
     elif action == "status":
         skills = result.get("skills", [])
+        for item in skills:
+            print(f"{item.get('name', '?')}: {item.get('path', '')}")
         if not skills:
             print("learn status: no skills in .spec/skills")
-        else:
-            for item in skills:
-                print(f"{item.get('name', '?')}: {item.get('path', '')}")
     elif action == "validate":
         passed = result.get("passed", result.get("valid", True))
         print(f"learn validate: {'passed' if passed else 'blocked'}")
@@ -297,10 +296,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "learn":
             import learn
 
-            if getattr(args, "from_source", None) is not None and not hasattr(args, "from"):
-                setattr(args, "from", args.from_source)
-            if hasattr(args, "learn_action") and not hasattr(args, "action"):
-                args.action = args.learn_action
             result = learn.run_cli(args)
             emit(args, result)
             return 0 if result.get("ready", result.get("passed", result.get("valid", True))) else 1
@@ -329,10 +324,9 @@ def main(argv: list[str] | None = None) -> int:
             branch = gitx.branch(root)
             if any(entry["branch"] == branch for entry in package.inventory(root, include_archived=False)):
                 raise ValueError("no archived package binds the current branch")
-            try:
+            slug = None
+            with suppress(package.NoArchivedPackage):
                 slug = package.resolve_archived_slug(root, args.slug, latest_quick=not args.slug)
-            except package.NoArchivedPackage:
-                slug = ""
             if slug:
                 archived, spec, _ = package.read_archived_package(root, slug)
                 finish, _ = package.effective_finish(archived, spec)
@@ -348,10 +342,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError(f"archived package for {branch} exists only in the primary worktree {primary}")
             if args.prepared:
                 result = push.deliver(root, None, push_enabled=True)
-                emit(args, dict(result, state="delivered", slug=branch, next="Verified the remote head."))
+                result.update(state="delivered", slug=branch, next="Verified the remote head.")
             else:
                 files = [p for p in gitx.dirty_paths(root, exclude=()) if package.product_path(os.fsencode(p))]
-                emit(args, dict(state="unpackaged", slug=branch, files=files, next=route.UNPACKAGED_NEXT))
+                result = dict(state="unpackaged", slug=branch, files=files, next=route.UNPACKAGED_NEXT)
+            emit(args, result)
             return 0
         if args.command == "next":
             if args.task:
@@ -396,8 +391,6 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "review":
             result = run_review(root, slug, args)
         emit(args, result)
-        if args.command == "check" and args.check_only:
-            return int(not result.get("passed"))
         return int(not result.get("ready", result.get("passed", True)))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"error: {exc}", file=sys.stderr)

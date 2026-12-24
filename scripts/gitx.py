@@ -16,34 +16,21 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
-GIT_CONTEXT = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX"})
+GIT_CONTEXT = frozenset(
+    "GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX GIT_INDEX_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES".split()
+)
 GIT_ENV_PREFIXES = ("GIT_CONFIG_", "GIT_OBJECT_DIRECTORY")
-GIT_ENV_EXACT = frozenset({"GIT_INDEX_FILE", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "SSH_ASKPASS", "GIT_SSH_COMMAND"})
 GIT_TRANSPORT = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "SSH_ASKPASS", "GIT_ASKPASS", "GIT_SSH_VARIANT"})
 LEGACY_GIT_HOOK_MARKER = b"SPEC_CHECK_ALL_SCRIPT"
 CANDIDATE_TOOLCHAIN_DIRS = (
-    "node_modules",
-    ".venv",
-    "venv",
-    "target",
-    ".tox",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".next",
-    ".nuxt",
-    "vendor",
-    "Pods",
-    "build",
-    "dist",
-)
+    "node_modules .next .nuxt .venv venv .tox .pytest_cache .mypy_cache .ruff_cache vendor Pods target build dist"
+).split()
 
 
 def clean_env(*, index_file: Path | None = None, remote: bool = False) -> dict[str, str]:
     """Strip repo-context and GIT_CONFIG_* overrides; keep transport vars only for remote calls."""
-    strip = GIT_CONTEXT | GIT_ENV_EXACT | (frozenset() if remote else GIT_TRANSPORT)
+    strip = GIT_CONTEXT if remote else GIT_CONTEXT | GIT_TRANSPORT
     env = {k: v for k, v in os.environ.items() if k not in strip and not k.startswith(GIT_ENV_PREFIXES)}
-    env.update({k: os.environ[k] for k in (GIT_TRANSPORT if remote else ()) if k in os.environ})
     return {**env, "GIT_OPTIONAL_LOCKS": "0", **({"GIT_INDEX_FILE": str(index_file)} if index_file else {})}
 
 
@@ -68,12 +55,8 @@ def legacy_git_hooks(root: Path, *, retire: bool = False) -> list[str]:
     return [str(p) for p in found]
 
 
-def stdout(root: Path, *args: str) -> str:
-    return git(root, *args).stdout.strip()
-
-
-def _maybe_out(root: Path, *args: str) -> str:
-    res = git(root, *args, check=False)
+def stdout(root: Path, *args: str, check: bool = True) -> str:
+    res = git(root, *args, check=check)
     return res.stdout.strip() if res.returncode == 0 else ""
 
 
@@ -87,31 +70,21 @@ def temporary_index(root: Path, *, index_file: Path | None = None, revision: str
         env = clean_env(index_file=index)
         env["GIT_OBJECT_DIRECTORY"] = str(private)
         env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = json.dumps(str(objects), ensure_ascii=False)
-        if revision is not None:
-            git(root, "-c", "core.splitIndex=false", "read-tree", revision, env=env)
-        elif (src := root / (index_file or stdout(root, "rev-parse", "--git-path", "index"))).exists():
+        src = root / (index_file or stdout(root, "rev-parse", "--git-path", "index"))
+        if revision is None and src.exists():
             shutil.copy2(src, index)
         else:
-            git(root, "-c", "core.splitIndex=false", "read-tree", "--empty", env=env)
+            git(root, "-c", "core.splitIndex=false", "read-tree", "--empty" if revision is None else revision, env=env)
         yield env
 
 
-def _append_excludes(dst: Path, excludes: list[str]) -> None:
-    if not excludes:
-        return
-    exclude_file = dst / ".git" / "info" / "exclude"
-    exclude_file.parent.mkdir(parents=True, exist_ok=True)
-    existing = exclude_file.read_text(encoding="utf-8") if exclude_file.exists() else ""
+def append_exclude_lines(path: Path, existing: str, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     prefix = "\n" if existing and not existing.endswith("\n") else ""
-    exclude_file.write_text(existing + prefix + "\n".join(excludes) + "\n", encoding="utf-8")
+    path.write_text(existing + prefix + "\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _safe_candidate_link(
-    src: Path, src_root: Path, dst: Path, dst_root: Path, raw: str
-) -> tuple[Path, Path, str] | None:
-    text = raw.strip()
-    if not text:
-        return None
+def _safe_candidate_link(src: Path, dst: Path, text: str, *, toolchain: bool) -> tuple[Path, Path, str] | None:
     rel = Path(text)
     if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.as_posix() == "." or rel.parts[0] == ".git":
         return None
@@ -119,7 +92,7 @@ def _safe_candidate_link(
     if not src_entry.exists():
         return None
     resolved = src_entry.resolve()
-    if not resolved.is_relative_to(src_root) or resolved == src_root:
+    if not toolchain and (not resolved.is_relative_to(src) or resolved == src):
         return None
     dst_entry = dst / rel
     if dst_entry.exists() or dst_entry.is_symlink():
@@ -127,36 +100,30 @@ def _safe_candidate_link(
     cur = dst
     for part in rel.parts[:-1]:
         cur = cur / part
-        if (cur.is_symlink() or cur.exists()) and (not cur.is_dir() or not cur.resolve().is_relative_to(dst_root)):
+        if (cur.is_symlink() or cur.exists()) and (not cur.is_dir() or not cur.resolve().is_relative_to(dst)):
             return None
     return dst_entry, resolved, f"/{rel.as_posix()}"
 
 
 def _link_candidate_toolchains(src: Path, dst: Path) -> None:
     """Symlink gitignored toolchain dirs and validated SPEC_CANDIDATE_LINKS into the candidate checkout."""
+    src, dst = src.resolve(), dst.resolve()
     excludes: list[str] = []
+    links = {}
     for name in CANDIDATE_TOOLCHAIN_DIRS:
-        src_entry, dst_entry = src / name, dst / name
-        if (
-            src_entry.is_dir()
-            and not dst_entry.exists()
-            and not dst_entry.is_symlink()
-            and git(src, "check-ignore", "-q", "--", name, check=False).returncode == 0
-        ):
-            dst_entry.symlink_to(src_entry.resolve())
-            excludes.append(f"/{name}")
-
-    src_root, dst_root = src.resolve(), dst.resolve()
-    for raw in os.environ.get("SPEC_CANDIDATE_LINKS", "").split(","):
-        link = _safe_candidate_link(src, src_root, dst, dst_root, raw)
-        if link is None:
-            continue
-        dst_entry, resolved, pattern = link
-        dst_entry.parent.mkdir(parents=True, exist_ok=True)
-        dst_entry.symlink_to(resolved)
-        excludes.append(pattern)
-
-    _append_excludes(dst, excludes)
+        if (src / name).is_dir() and not git(src, "check-ignore", "-q", "--", name, check=False).returncode:
+            links[name] = True
+    for part in os.environ.get("SPEC_CANDIDATE_LINKS", "").split(","):
+        links.setdefault(part.strip(), False)
+    for name, toolchain in links.items():
+        if link := _safe_candidate_link(src, dst, name, toolchain=toolchain):
+            dst_entry, resolved, pattern = link
+            dst_entry.parent.mkdir(parents=True, exist_ok=True)
+            dst_entry.symlink_to(resolved)
+            excludes.append(pattern)
+    if excludes:
+        path = dst / ".git/info/exclude"
+        append_exclude_lines(path, path.read_text("utf-8") if path.exists() else "", excludes)
 
 
 def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
@@ -188,39 +155,34 @@ def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
 
 
 def branch(root: Path) -> str:
-    return _maybe_out(root, "branch", "--show-current")
+    return stdout(root, "branch", "--show-current", check=False)
 
 
 def toplevel(root: Path) -> Path | None:
-    return Path(out).resolve() if (out := _maybe_out(root, "rev-parse", "--show-toplevel")) else None
+    return Path(out).resolve() if (out := stdout(root, "rev-parse", "--show-toplevel", check=False)) else None
 
 
 def head(root: Path) -> str:
-    return _maybe_out(root, "rev-parse", "HEAD")
+    return stdout(root, "rev-parse", "HEAD", check=False)
 
 
 def default_branch(root: Path) -> str:
     """Resolve the local default branch without network access."""
-    ref = _maybe_out(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    ref = stdout(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
     if ref.startswith("origin/"):
         return ref.removeprefix("origin/")
-    names = set(_maybe_out(root, "branch", "--format=%(refname:short)").splitlines())
+    names = stdout(root, "branch", "--format=%(refname:short)", check=False).splitlines()
     return next((name for name in ("main", "master") if name in names), "")
 
 
-def worktrees(root: Path) -> list[dict]:
-    """Enumerate `git worktree list` entries with path, branch, and locked/prunable flags."""
-    entries, cur = [], None
-    for line in _maybe_out(root, "worktree", "list", "--porcelain").splitlines() + [""]:
-        if line.startswith("worktree "):
-            cur = {"path": Path(line[9:]), "branch": ""}
-        elif cur is not None and line.startswith("branch "):
-            cur["branch"] = line[7:]
-        elif cur is not None and (key := line.split(" ", 1)[0]) in {"locked", "prunable"}:
-            cur[key] = True
-        elif not line and cur is not None:
-            entries.append(cur)
-            cur = None
+def worktrees(root: Path, *, check: bool = False) -> list[dict]:
+    raw = git(root, "worktree", "list", "--porcelain", "-z", text=False, check=check).stdout
+    entries = []
+    for record in filter(None, os.fsdecode(raw).split("\0\0")):
+        fields = dict((key, value) for key, _, value in (line.partition(" ") for line in record.split("\0")))
+        entry = dict(path=Path(fields["worktree"]), branch=fields.get("branch", ""), head=fields.get("HEAD", ""))
+        entry.update(dict.fromkeys(fields.keys() & {"locked", "prunable"}, True))
+        entries.append(entry)
     return entries
 
 

@@ -33,6 +33,7 @@ Decide what you want to accomplish first, then pick the one document that does i
 
 - [Contributing](../CONTRIBUTING.md): development environment, branches, tests, and commits.
 - [Releases](../RELEASE.md): choose a stable archive or a source checkout; verify, update, or roll back.
+- [Push and historical branch cleanup](spec-push-cleanup.md)
 - [Security](../SECURITY.md): vulnerability reports.
 - [Support](../SUPPORT.md): what to include when installation or a run fails.
 - Architecture decision records (the `adr/` directory): [session spawn & window lifecycle](adr/0001-terminal-spawn-window-lifecycle.md), [stage contracts by file](adr/0002-stage-contracts-by-file.md), [push-gate attribution & in-flight split](adr/0003-push-gate-attribution-and-inflight-split.md), [adapting SDD workflow semantics](adr/0004-adapt-sdd-workflow-semantics.md), [external facts in package planning](adr/0005-external-facts.md), [evidence-based correction stopping](adr/0006-evidence-based-correction-stopping.md), [Bash write coverage gap](adr/0007-bash-write-gap.md), [two-phase autonomous runtime](adr/0008-two-phase-autonomous-runtime.md), [agent learn mechanism](adr/0009-agent-learn-mechanism.md). These record past decisions and are not part of the runtime export tree.

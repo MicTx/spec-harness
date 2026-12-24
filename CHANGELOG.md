@@ -6,6 +6,13 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.9.2] - 2026-12-25
+
+### Fixed
+
+- Push reclaims unbound local Spec branches when the exact tip matches a verified archive and is included in the published default branch. Git leases protect changed refs, and historical worktrees are retained.
+- Retrying a partially completed push resumes cleanup when the published default already includes the delivery. An already-deleted remote source stays absent, and a moved source is retained for review.
+
 ## [3.9.1] - 2026-12-24
 
 ### Fixed
