@@ -1,9 +1,13 @@
-"""`spec.py push` hands off unpackaged work instead of failing when no archive binds."""
+"""Prepare and deliver branches without a bound standard package."""
 
 from __future__ import annotations
 
 import json
 
+import gitx
+import pytest
+
+from tests.test_closure_hygiene import _bare_remote
 from tests.v3_support import SLUG, cli, git, repo, started_package
 
 
@@ -80,7 +84,7 @@ def test_push_keeps_error_when_active_package_binds_branch(tmp_path):
     _unpackaged_repo(tmp_path)
     started_package(tmp_path)
     (tmp_path / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
-    result = cli(tmp_path, "push")
+    result = cli(tmp_path, "push", "--prepared")
     assert result.returncode != 0
     assert "no archived package binds the current branch" in result.stderr
 
@@ -100,6 +104,121 @@ def test_push_keeps_error_when_local_archive_lives_only_in_primary(tmp_path):
         "# Local\n<!-- spec-format: 3 -->\n## Binding\n- branch: `spec/feature`\n", encoding="utf-8"
     )
     (linked / ".spec" / "specs").mkdir(parents=True)
-    result = cli(linked, "push")
+    result = cli(linked, "push", "--prepared")
     assert result.returncode != 0
     assert "exists only in the primary worktree" in result.stderr
+
+
+def test_prepared_push_checks_changes_then_publishes_merges_and_deletes(tmp_path):
+    repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    main_before, branch = gitx.head(remote), gitx.branch(tmp_path)
+    git(tmp_path, "checkout", "main")
+    worktree = tmp_path / ".spec" / "worktrees" / SLUG
+    git(tmp_path, "worktree", "add", str(worktree), branch)
+    doc, reject = worktree / "README.md", worktree / "fix.rej"
+    doc.write_text("See [the app](missing.md).\n")
+    reject.write_text("leftover patch\n")
+    git(worktree, "add", "README.md", "fix.rej")
+    git(worktree, "commit", "-qm", "unchecked notes")
+
+    assert _ok(cli(worktree, "push"))["state"] == "unpackaged"
+    blocked = cli(worktree, "push", "--prepared")
+    assert blocked.returncode and "cleanup required: fix.rej" in blocked.stderr
+    assert "broken local link in README.md: missing.md" in blocked.stderr
+    assert gitx.head(remote) == main_before
+    assert gitx.stdout(remote, "branch", "--list", branch) == ""
+
+    reject.unlink()
+    updated = "The fixture value is configured in [the app](app.py)."
+    doc.write_text(updated + "\n")
+    git(worktree, "add", "-u")
+    git(worktree, "commit", "--amend", "-qm", "document the fixture")
+    source = gitx.head(worktree)
+    hook = remote / "hooks" / "update"
+    hook.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> updates\n')
+    hook.chmod(0o755)
+
+    result = _ok(cli(worktree, "push", "--prepared"))
+    assert result["state"] == "delivered" and result["merged"] and result["pushed"]
+    assert (remote / "updates").read_text().splitlines() == [
+        f"refs/heads/{branch}",
+        "refs/heads/main",
+        f"refs/heads/{branch}",
+    ]
+    assert gitx.head(remote) == result["head"] == gitx.head(tmp_path)
+    assert gitx.stdout(remote, "rev-parse", "main^2") == source
+    assert gitx.stdout(remote, "show", "main:README.md") == updated
+    assert not worktree.exists()
+    assert gitx.stdout(remote, "branch", "--list", branch) == gitx.stdout(tmp_path, "branch", "--list", branch) == ""
+
+
+def test_prepared_push_on_default_branch_preserves_it(tmp_path):
+    _unpackaged_repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    git(tmp_path, "checkout", "main")
+    _quick(tmp_path, "2026-11-11_quick-value", "1")
+    (tmp_path / "README.md").write_text("The fixture uses value 1.\n")
+    git(tmp_path, "add", "app.py", "README.md")
+    git(tmp_path, "commit", "-qm", "deliver the quick change and its docs")
+    source = gitx.head(tmp_path)
+
+    result = _ok(cli(tmp_path, "push", "--prepared"))
+    assert result["pushed"] and not result["merged"]
+    assert gitx.branch(tmp_path) == gitx.branch(remote) == "main"
+    assert gitx.head(remote) == source
+
+
+@pytest.mark.parametrize("reject", ["main", "delete"])
+def test_prepared_push_keeps_branch_when_remote_rejects_later_step(tmp_path, reject):
+    _unpackaged_repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    main_before, branch = gitx.head(remote), gitx.branch(tmp_path)
+    (tmp_path / "app.py").write_text("VALUE = 1\n")
+    git(tmp_path, "commit", "-qam", "update the fixture")
+    source = gitx.head(tmp_path)
+    hook = remote / "hooks" / "update"
+    if reject == "main":
+        hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/main ]\n')
+        hook.chmod(0o755)
+    else:
+        git(remote, "config", "receive.denyDeletes", "true")
+
+    result = cli(tmp_path, "push", "--prepared")
+    assert result.returncode
+    assert gitx.branch(tmp_path) == branch
+    assert gitx.head(tmp_path) == gitx.stdout(remote, "rev-parse", branch) == source
+    if reject == "main":
+        assert gitx.head(remote) == main_before
+        hook.unlink()
+    else:
+        assert "could not delete remote" in result.stderr
+        assert gitx.stdout(remote, "rev-parse", "main^2") == source
+        git(remote, "config", "--unset", "receive.denyDeletes")
+
+    local_merge = gitx.stdout(tmp_path, "rev-parse", "main")
+    retried = _ok(cli(tmp_path, "push", "--prepared"))
+    assert retried["head"] == gitx.head(remote) == local_merge
+    assert gitx.stdout(remote, "branch", "--list", branch) == gitx.stdout(tmp_path, "branch", "--list", branch) == ""
+
+
+def test_prepared_push_preserves_remote_ref_changed_after_merge(tmp_path):
+    _unpackaged_repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    branch = gitx.branch(tmp_path)
+    (tmp_path / "app.py").write_text("VALUE = 1\n")
+    git(tmp_path, "commit", "-qam", "update the fixture")
+    source = gitx.head(tmp_path)
+    hook = remote / "hooks" / "post-receive"
+    hook.write_text(
+        "#!/bin/sh\nwhile read -r old new ref; do\n"
+        f'  if [ "$ref" = refs/heads/main ]; then git update-ref refs/heads/{branch} "$new"; fi\n'
+        "done\n"
+    )
+    hook.chmod(0o755)
+
+    result = cli(tmp_path, "push", "--prepared")
+    assert result.returncode and "could not delete remote" in result.stderr
+    assert gitx.branch(tmp_path) == branch and gitx.head(tmp_path) == source
+    assert gitx.stdout(remote, "rev-parse", branch) == gitx.head(remote)
+    assert gitx.stdout(remote, "rev-parse", "main^2") == source

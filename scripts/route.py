@@ -39,7 +39,7 @@ BRIEF_BUDGET = 900
 RECOVERY_PENDING_LIMIT = 5
 RECOVERY_DIRECTIVE_LIMIT = 400
 UNBOUND_NEXT = "No package binds this branch. Run /spec <goal> to plan one; spec.py list has the inventory."
-UNPACKAGED_NEXT = "No package binds this branch: commit themed batches and push each, verifying the remote head."
+UNPACKAGED_NEXT = "Clean task debris, sync affected docs, verify and commit by topic, then run spec.py push --prepared."
 
 
 def _gate_action(item: dict) -> str:
@@ -424,7 +424,8 @@ def archived_card(root: Path) -> dict | None:
         return None
     if "spec-format: 3" not in spec:
         return None
-    if effective_finish(_directory, spec)[0] == "worktree":
+    finish, requested = effective_finish(_directory, spec)
+    if finish == "worktree":
         if worktree_receipt(root, slug) == gate.archive_digest(_directory):
             return completion_card(slug, "worktree")
         return dict(slug=slug, state="check-failed", stage="check", archived=False, next="Quick receipt mismatch.")
@@ -434,14 +435,8 @@ def archived_card(root: Path) -> dict | None:
         if not receipt or local_evidence.is_local(root) and not recorded or receipt != gate.archive_digest(_directory):
             msg = "Delivery receipt is missing or unconfirmed; run spec.py check to resume."
             return dict(slug=slug, state="check-failed", stage="check", archived=False, next=msg)
-    finish, requested = effective_finish(_directory, spec)
     pending = finish in {"merge", "push"} and not handoff_completed(_directory, finish)
-    card = completion_card(slug, finish, pending)
-    if pending:
-        card["next"] = f"Delivery is archived; run spec.py push to retry the authorized {finish} handoff."
-    elif finish != requested:
-        card["next"] = "Committed locally by decision; no merge or push performed."
-    return card
+    return completion_card(slug, finish, pending, requested=requested)
 
 
 def status_card(root: Path) -> dict:
@@ -471,9 +466,11 @@ def worktree_card(root: Path) -> dict | None:
     )
 
 
-def completion_card(slug: str, finish: str = "commit", push_failed: bool = False) -> dict:
+def completion_card(slug: str, finish: str = "commit", push_failed: bool = False, *, requested: str = "") -> dict:
     if push_failed:
-        next_text = f"Delivery archived but {finish} failed; retry the authorized handoff with spec.py push."
+        next_text = f"Delivery archived; run spec.py push to retry the authorized {finish} handoff."
+    elif finish == "commit" and requested and requested != finish:
+        next_text = "Committed locally by decision; no merge or push performed."
     elif finish == "worktree":
         next_text = "Verified change left in this checkout; no commit made."
     else:

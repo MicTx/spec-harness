@@ -1,23 +1,19 @@
 # Git ownership
 
-Audit the diff and remove proven debris. Follow [cleanup and verification](exec.md) before delivery.
+Standard Go binds the current non-protected branch. From a protected branch, it moves only the package to `.spec/worktrees/<slug>` on `spec/<slug>`. Resume there even after lint failure. Keep the frozen binding. Isolate concurrent packages by worktree. Go reads the primary charter.
 
-Standard Go binds the current non-protected branch. From protected branches it creates `spec/<slug>` in `.spec/worktrees/<slug>` and moves only the package. Resume there even after lint failure. Keep the frozen binding. Separate concurrent packages by worktree. Go reads the primary charter without writing it.
+Foreign staged paths block checkpoints. Outside commits block delivery. Keep unrelated unstaged changes, which may trigger private candidate verification. The private index includes architecture contracts and excludes records. `Spec-Proof` binds archive and product tree within the local runtime's trust boundary.
 
-Foreign staged paths block checkpoints. Outside commits block delivery. Leave unrelated unstaged changes alone. They normally warn and trigger private candidate verification. Final checks use a private Git index including architecture contracts and excluding Spec records. `Spec-Proof` binds archive and product tree. Receipts detect inconsistencies but cannot authenticate a hostile Git/runtime owner.
+Standard verification makes checkpoint commits. V4 `commit` ends locally. `merge` integrates and cleans locally. `push` also publishes. Preflight requires unique bindings, a clean target and no residual dirt. Remote push requires a valid default branch.
 
-Standard verification commits `wip(<slug>): <task>`. After archive and delivery commit:
+Session hooks guard active packages and pending handoffs. They ignore heredoc bodies, outside targets and Git reads. Start, committing commands and `doctor --fix` rename only marked legacy Git hooks through 2.2.0 to `<hook>.spec-retired-<UTC>`.
 
-- V4 `commit` stops locally.
-- `merge` merges into the remote default branch and cleans local delivery branch/worktree. Host-created worktrees need matching archive binding and tip proof. Keep busy, dirty, locked or unsaved worktrees and report warnings.
-- `push` also pushes and deletes the remote delivery branch.
+Shared `info/exclude` covers runtime state. Closure removes advisory state, standard freezes and obsolete quick excludes, retaining quick receipts. Merge/push prune worktrees. Use `doctor` to audit stale worktrees, metadata, freezes and excludes. Add `--fix` for cleanup.
 
-Before archiving for merge/push, require unique bindings, valid remote, clean target and no residual dirt. Checkout precedes merge. Merge failure aborts. Push failure retains the merge for retry.
+## Push
 
-Session hooks guard active packages and pending handoffs until completion. Pre-tool guards ignore heredoc bodies, outside targets (`cd`, `-C`, `--git-dir`) and reads like `git grep --no-verify`. They provide no OS isolation. Start, committing commands and `doctor --fix` rename marked legacy Git hooks through 2.2.0 to `<hook>.spec-retired-<UTC>`. Preserve unmarked hooks.
+With user authority, fetch the target and inspect outgoing commits and edits, even in a clean checkout. Fast-forward a clean local target if it is behind. Remove confirmed task debris, update affected docs and examples, and rerun [checks](exec.md). Keep unrelated work. Complete active packages via `check`. Use `repair` for changes to archived product trees.
 
-Shared `info/exclude` covers `.spec/worktrees/`, `.spec/cache/` and `.spec/specs/*/state.json` without tracked ignore edits. Closure removes advisory state, standard `.git/spec-freezes/<slug>` sentinels and obsolete quick exclusions, retaining quick receipts. Merge/push also prune worktrees. Use `spec.py doctor` to audit merged worktrees, prunable metadata, orphan freezes and missing excludes. Add `--fix` for safe cleanup.
+Use `spec.py push --json`. For `unpackaged` (including quick), commit reviewed changes by topic, then run `spec.py push --prepared`. Explicit quick slugs and archives available only in the primary worktree still block push. Pending V4 `merge` retries locally.
 
-## Unpackaged handoff
-
-With no bound standard archive, `/spec push` returns `state: unpackaged` and dirty `files` in `--json`. Audit by topic before authorized commits and push. Verify remote HEAD. Active bindings, primary-only local archives and explicit quick slugs still fail.
+Push verifies the source ref, merges into the remote default branch, pushes and verifies that branch, then deletes the source refs. Protected/default branches publish in place. Conflicts abort. Failed main pushes or remote deletes keep the source for retry. Keep dirty, locked or unsaved worktrees. Host-created worktrees need matching archive binding and tip proof for removal.

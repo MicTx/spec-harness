@@ -48,10 +48,10 @@ def primary_root(root: Path) -> Path:
     return entries[0]["path"].resolve() if (entries := gitx.worktrees(root)) else root
 
 
-def inventory(root: Path) -> list[dict]:
+def inventory(root: Path, *, include_archived: bool = True) -> list[dict]:
     """Read-only machine inventory of active and archived v3 packages."""
     result = []
-    for archived in (False, True):
+    for archived in (False, True) if include_archived else (False,):
         base = specs_root(root) / "archive" if archived else specs_root(root)
         if not base.is_dir():
             continue
@@ -197,9 +197,7 @@ def resolve_archived_slug(root: Path, explicit: str | None = None, *, latest_qui
     if explicit:
         if not SLUG_RE.fullmatch(explicit):
             raise ValueError("invalid Development Record slug")
-        archive = specs_root(root) / "archive"
-        known = {path.name for path in archive.iterdir() if path.is_dir()} if archive.is_dir() else set()
-        if explicit not in known:
+        if not (specs_root(root) / "archive" / explicit).is_dir():
             raise ValueError(f"archived package not found: {explicit}")
         return explicit
     branch = gitx.branch(root)

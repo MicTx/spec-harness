@@ -174,7 +174,7 @@ def test_push_module_marks_every_remote_call():
             remote_verbs += 1
         else:
             assert "remote=True" not in stripped, f"local call marked remote: {stripped}"
-    # ls-remote x2, push x1, push --delete x1.
+    # Default branch lookup, shared push and read-back, leased branch deletion.
     assert remote_verbs == 4
 
 

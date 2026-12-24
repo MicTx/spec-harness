@@ -80,7 +80,7 @@ Without a bound package, `/spec` enters the `plan` planning flow. A bound packag
 | `/spec run [goal]` | Resume a package or verify a small reversible fix in the current checkout without committing |
 | `/spec repair <archived-slug>` | Create an ordinary `kind: repair` package with `repair-of` metadata, then use the standard plan and gate |
 | `/spec check` | Follow the [recovery loop](references/exec.md), then archive and deliver per V4; `--check-only` only diagnoses |
-| `/spec push` | Finish Git delivery after explicit authorization; with no deliverable package, commit and push the diff in themed batches (otherwise resolves the archived package bound to the current branch) |
+| `/spec push` | Finish authorized delivery. Clean task debris and update affected docs before pushing. Push the delivery branch, merge it, verify the remote default branch, then delete the delivery branch. Works with standard, quick, and unpackaged changes. |
 | `/spec doctor` | Check and repair runtime, host hooks, legacy Git hooks and repository hygiene |
 | `/spec status` | Read-only report of the next action, the latest delivery and the package counts; answers without a bound package |
 | `/spec purge` | `spec.py purge`: remove evidence records from the Git index, keep local files; `--check` previews |

@@ -30,9 +30,9 @@ def test_host_cleanup(tmp_path, recover):
         assert local_evidence.audit_hygiene(primary)["stale_worktrees"] == [str(host)]
         local_evidence.audit_hygiene(primary, fix=True)
     else:
-        assert not push._cleanup_delivery(primary, branch, "", delete_remote=False)[0][0]["removed"]
+        assert not push._cleanup_delivery(primary, branch)[0][0]["removed"]
         git(primary, "merge", "--no-ff", "-m", "integrated", branch)
-        assert not push._cleanup_delivery(primary, branch, "", delete_remote=False)[1]
+        assert not push._cleanup_delivery(primary, branch)[1]
     assert not host.exists()
     assert not git(primary, "branch", "--list", branch).stdout
 
@@ -46,7 +46,7 @@ def test_ignored_local_data_prevents_removal(tmp_path, name):
     path = host / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("keep")
-    assert push._cleanup_delivery(primary, branch, "", delete_remote=False)[1]
+    assert push._cleanup_delivery(primary, branch)[1]
     report = local_evidence.audit_hygiene(primary, fix=True)
     assert str(host) in report["preserved_worktrees"]
     assert path.read_text() == "keep"

@@ -199,8 +199,8 @@ def test_push_preflight_rejects_duplicate_delivery_worktrees_worktree_topology(t
     repo = _spec_push_repo(tmp_path, slug)
     branch_ref = f"refs/heads/spec/{slug}"
     monkeypatch.setattr(
-        push,
-        "_worktrees",
+        push.gitx,
+        "worktrees",
         lambda _root: [
             {"path": repo, "branch": branch_ref},
             {"path": tmp_path / "duplicate", "branch": branch_ref},
@@ -408,7 +408,7 @@ def test_spec_push_reports_no_archived_package_on_main(tmp_path):
 
     assert result.returncode == 0
     assert "unpackaged" in result.stdout
-    assert "No package binds this branch" in result.stdout
+    assert "spec.py push --prepared" in result.stdout
 
 
 def test_spec_push_reports_multiple_archived_packages(tmp_path):
@@ -484,14 +484,13 @@ def test_deliver_push_failure_is_rerunnable(tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         push.deliver(repo, slug, True)
 
-    # The merge commit landed on main but the push failed; the root worktree is
-    # back on the spec branch so the call can be retried.
+    # A source push failure leaves main and the source checkout ready for retry.
     assert git(repo, "branch", "--show-current").stdout.strip() == f"spec/{slug}"
     assert not (repo / ".git" / "MERGE_HEAD").exists()
     merged = git(repo, "branch", "--contains", f"spec/{slug}", "--format=%(refname:short)").stdout.split()
-    assert "main" in merged
+    assert "main" not in merged
 
-    # A retry finds main already merged, pushes, and cleans up.
+    # A retry pushes the source, then merges and cleans up.
     git(repo, "remote", "set-url", "--push", "origin", str(tmp_path / "remote.git"))
     result = push.deliver(repo, slug, True)
     assert result["pushed"] is True

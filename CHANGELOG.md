@@ -6,6 +6,16 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-24
+
+### Added
+
+- `spec.py push --prepared` finishes delivery for reviewed and committed quick or unpackaged changes.
+
+### Changed
+
+- `/spec push` reviews outgoing changes, clears task debris, updates affected docs and runs checks before publication. Delivery pushes and verifies the source branch before merging. It pushes and verifies the default branch before deleting the source refs. If remote deletion fails, it reports the error and keeps the local branch for retry.
+
 ## [3.8.0] - 2026-12-19
 
 ### Added

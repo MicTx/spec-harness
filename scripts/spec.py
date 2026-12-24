@@ -52,6 +52,7 @@ def parser() -> argparse.ArgumentParser:
     for pair in flags.split():
         cmd, flag = pair.split(":")
         subs[cmd].add_argument("--" + flag, action="store_true")
+    subs["push"].add_argument("--prepared", action="store_true", help="deliver a reviewed, clean unpackaged branch")
     subs["quick"].add_argument("goal")
     subs["quick"].add_argument("--done")
     subs["quick"].add_argument("--path", action="append", required=True)
@@ -193,18 +194,13 @@ def delivery_check(root: Path, slug: str, args: argparse.Namespace, *, recover: 
         return result
     finish = result["finish"]
     if finish in {"merge", "push"}:
-        local_archive = result.get("local_archive")
         try:
             result["push"] = push.deliver(root, slug, push_enabled=finish == "push")
-            if local_archive and Path(local_archive).is_dir():
-                package.append_run(Path(local_archive), {"kind": "handoff", "finish": finish, "ts": package.now()})
         except DELIVERY_ERRORS as exc:
             result["push"] = {"error": str(exc)}
             gate.add(result, gate.finding("handoff-error", str(exc), action="retry-handoff"))
             print("delivery incomplete: retry the authorized handoff with `spec.py push`.", file=sys.stderr)
-    result["next"] = route.completion_card(slug, finish, not result["passed"])
-    if finish == "commit" and result["requested_finish"] != finish:
-        result["next"]["next"] = "Committed locally by decision; no merge or push performed."
+    result["next"] = route.completion_card(slug, finish, not result["passed"], requested=result["requested_finish"])
     return result
 
 
@@ -319,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             emit(args, result)
             return 0 if result.get("ready", True) else 1
-        root = package.resolve_root(args.root)
+        root = (gitx.toplevel(Path(args.root)) if args.command == "push" else None) or package.resolve_root(args.root)
         if args.command in {"plan-go", "verify", "check", "done", "push"} and not getattr(args, "check_only", False):
             for retired in gitx.legacy_git_hooks(root, retire=True):
                 print(f"spec: retired a legacy Spec Git hook: {retired}", file=sys.stderr)
@@ -331,23 +327,31 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         recover = False
         if args.command == "push":
+            branch = gitx.branch(root)
+            if any(entry["branch"] == branch for entry in package.inventory(root, include_archived=False)):
+                raise ValueError("no archived package binds the current branch")
             try:
                 slug = package.resolve_archived_slug(root, args.slug, latest_quick=not args.slug)
             except package.NoArchivedPackage:
                 slug = ""
-            record = package.read_archived_package(root, slug)[:2] if slug else None
-            if record is not None and not args.slug and package.effective_finish(*record)[0] == "worktree":
-                slug = ""
-            if not slug:
-                branch = gitx.branch(root)
-                primary = package.primary_root(root) if local_evidence.is_local(root) else root
-                if any(not e["archived"] and e["branch"] == branch for e in package.inventory(root)):
-                    raise ValueError("no archived package binds the current branch")
-                if primary != root and branch in package.archived_branch_index(primary).values():
-                    raise ValueError(f"archived package for {branch} exists only in the primary worktree {primary}")
-                files = gitx.dirty_paths(root)
+            if slug:
+                archived, spec, _ = package.read_archived_package(root, slug)
+                finish, _ = package.effective_finish(archived, spec)
+                if args.slug or finish != "worktree":
+                    pending = finish == "merge" and not package.handoff_completed(archived, "merge")
+                    result = push.deliver(root, slug, push_enabled=not pending)
+                    emit(args, dict(result, next=route.completion_card(slug, "merge" if pending else "push")))
+                    return 0
+            primary = package.primary_root(root) if local_evidence.is_local(root) else root
+            if primary != root and branch in package.archived_branch_index(primary).values():
+                raise ValueError(f"archived package for {branch} exists only in the primary worktree {primary}")
+            if args.prepared:
+                result = push.deliver(root, None, push_enabled=True)
+                emit(args, dict(result, state="delivered", slug=branch, next="Verified the remote head."))
+            else:
+                files = [p for p in gitx.dirty_paths(root, exclude=()) if package.product_path(os.fsencode(p))]
                 emit(args, dict(state="unpackaged", slug=branch, files=files, next=route.UNPACKAGED_NEXT))
-                return 0
+            return 0
         elif args.command == "next":
             if args.task:
                 result = route.task_brief(root, package.resolve_slug(root, args.slug), args.task)
@@ -392,17 +396,6 @@ def main(argv: list[str] | None = None) -> int:
             result = delivery_check(root, slug, args, recover=recover)
         elif args.command == "review":
             result = run_review(root, slug, args)
-        elif args.command == "push":
-            archived, spec, _ = package.read_archived_package(root, slug)
-            finish, _ = package.effective_finish(archived, spec)
-            merge_pending = finish == "merge" and not package.handoff_completed(archived, "merge")
-            local_mode = local_evidence.is_local(root)
-            handoff_dir = package.primary_root(root) / ".spec" / "specs" / "archive" / slug if local_mode else archived
-            result = push.deliver(root, slug, push_enabled=not merge_pending)
-            finish_mode = "merge" if merge_pending else "push"
-            if local_mode and handoff_dir.is_dir():
-                package.append_run(handoff_dir, {"kind": "handoff", "finish": finish_mode, "ts": package.now()})
-            result["next"] = route.completion_card(slug, finish_mode)
         emit(args, result)
         if args.command == "check" and args.check_only:
             return int(not result.get("passed"))

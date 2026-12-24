@@ -82,11 +82,13 @@ python3 scripts/spec.py purge           # Safe git rm -r --cached + info/exclude
 | **Quick (`worktree`)** | Deleted before archive | **Preserved** (used by `next`/`status` to verify the quick receipt) | Prunes stale active rule, keeps archive rule (skipped in local mode) | None created | None created | Untouched |
 | **Standard `V4=commit`** | Deleted before archive | Deleted after delivery commit | N/A | **Preserved** (branch not merged yet; ready for review/PR) | **Preserved** | Untouched |
 | **Standard `V4=merge`** | Deleted before archive | Deleted after delivery commit | N/A | Removes clean unlocked worktree + `git worktree prune` after merge | Safe `git branch -d` | Untouched |
-| **Standard `V4=push`** | Deleted before archive | Deleted after delivery commit | N/A | Removes clean unlocked worktree + `git worktree prune` after verified push | Safe `git branch -d` | Deletes remote branch |
+| **Standard `V4=push`** | Deleted before archive | Deleted after delivery commit | N/A | Removes clean unlocked worktree + `git worktree prune` after verifying the remote default branch | Safe `git branch -d` | Pushes the delivery branch first and deletes it after merging and verifying the default branch |
 
 ### Task cleanup
 
 Before each checkpoint, remove temporary files, empty generated directories and obsolete code introduced by the task. Review callers, dependencies, docs and examples before delivery. Automated checks cover changed files within scope and flag patch rejects, editor backups and new broken relative Markdown links. Use project tests to assess unused dependencies, duplicate code and outdated instructions. Preserve and report uncertain files.
+
+`/spec push` reviews outgoing commits and working changes, removes confirmed task debris, updates affected docs and examples, and reruns relevant checks. For quick and unpackaged work, `spec.py push --json` returns `unpackaged`. Commit the reviewed changes by topic, then use `spec.py push --prepared` to check the clean tree and complete delivery. Default and protected branches push in place. A failed default-branch push or remote branch deletion keeps the local delivery branch for retry. Remote deletion requires the verified source head.
 
 Delivery reclaims only the bound branch's checkout. For earlier deliveries, `doctor --fix` scans this repository's linked worktrees across hosts. External checkouts require matching archive binding and a valid HEAD `Spec-Proof` digest. Active packages, unsaved evidence and unrecognized ignored files prevent removal. Cleanup warnings are reported separately from merge success.
 
