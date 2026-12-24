@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 
 import gitx
 import pytest
+from ledger import _freeze_path, archive_digest, worktree_receipt
+from pkg_parse import package_dir
 
 from tests.test_closure_hygiene import _bare_remote
 from tests.v3_support import SLUG, cli, git, repo, started_package
@@ -109,13 +112,17 @@ def test_push_keeps_error_when_local_archive_lives_only_in_primary(tmp_path):
     assert "exists only in the primary worktree" in result.stderr
 
 
-def test_prepared_push_checks_changes_then_publishes_merges_and_deletes(tmp_path):
+@pytest.mark.parametrize("external", [False, True])
+def test_prepared_push_checks_changes_then_publishes_merges_and_deletes(tmp_path, external):
     repo(tmp_path)
     remote = _bare_remote(tmp_path, tmp_path)
     main_before, branch = gitx.head(remote), gitx.branch(tmp_path)
     git(tmp_path, "checkout", "main")
-    worktree = tmp_path / ".spec" / "worktrees" / SLUG
+    worktree = tmp_path.parent / f"{tmp_path.name}-host" if external else tmp_path / ".spec" / "worktrees" / SLUG
     git(tmp_path, "worktree", "add", str(worktree), branch)
+    with (tmp_path / ".git/info/exclude").open("a") as excludes:
+        excludes.write("\n.DS_Store\n")
+    (worktree / ".DS_Store").write_bytes(b"Finder metadata")
     doc, reject = worktree / "README.md", worktree / "fix.rej"
     doc.write_text("See [the app](missing.md).\n")
     reject.write_text("leftover patch\n")
@@ -151,6 +158,92 @@ def test_prepared_push_checks_changes_then_publishes_merges_and_deletes(tmp_path
     assert gitx.stdout(remote, "show", "main:README.md") == updated
     assert not worktree.exists()
     assert gitx.stdout(remote, "branch", "--list", branch) == gitx.stdout(tmp_path, "branch", "--list", branch) == ""
+
+
+@pytest.mark.parametrize("local_mode", [False, True])
+def test_prepared_push_saves_all_quick_archives_and_receipts_before_cleanup(tmp_path, local_mode):
+    repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    branch = gitx.branch(tmp_path)
+    git(tmp_path, "checkout", "main")
+    if local_mode:
+        _ok(cli(tmp_path, "purge"))
+    worktree = tmp_path.parent / f"{tmp_path.name}-host" if local_mode else tmp_path / ".spec" / "worktrees" / SLUG
+    git(tmp_path, "worktree", "add", str(worktree), branch)
+    archive_path = tmp_path / ".spec" / "specs" / "archive"
+    receipts = {}
+    for index, slug in enumerate(("2026-11-11_fix-value", "2026-11-12_quick-value"), start=1):
+        _quick(worktree, slug, str(index))
+        git(worktree, "add", "app.py")
+        git(worktree, "commit", "-qm", f"update the value to {index}")
+        receipts[slug] = _freeze_path(package_dir(worktree, slug)).read_bytes()
+        assert not (archive_path / slug).exists()
+
+    result = _ok(cli(worktree, "push", "--prepared"))
+
+    assert result["pushed"] and result["head"] == gitx.head(remote)
+    assert result["worktrees"] == [{"path": str(worktree), "removed": True}]
+    assert not worktree.exists()
+    assert gitx.stdout(tmp_path, "branch", "--list", branch) == ""
+    assert gitx.stdout(tmp_path, "status", "--porcelain") == ""
+    for slug, receipt in receipts.items():
+        assert _freeze_path(package_dir(tmp_path, slug)).read_bytes() == receipt
+        assert archive_digest(archive_path / slug) == worktree_receipt(tmp_path, slug)
+
+
+def test_prepared_push_retries_after_quick_archive_conflict(tmp_path):
+    repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    branch = gitx.branch(tmp_path)
+    git(tmp_path, "checkout", "main")
+    _ok(cli(tmp_path, "purge"))
+    worktree = tmp_path.parent / f"{tmp_path.name}-host"
+    git(tmp_path, "worktree", "add", str(worktree), branch)
+    slug = "2026-11-11_quick-value"
+    _quick(worktree, slug, "1")
+    git(worktree, "commit", "-qam", "update the value")
+    source = worktree / ".spec" / "specs" / "archive" / slug
+    saved = tmp_path / source.relative_to(worktree)
+    shutil.copytree(source, saved)
+    summary = saved / "completion-summary.md"
+    summary.write_text("existing archive\n")
+
+    result = _ok(cli(worktree, "push", "--prepared"))
+
+    assert result["pushed"] and result["head"] == gitx.head(remote)
+    assert "already exists" in result["warnings"][0]
+    assert worktree.exists() and gitx.branch(worktree) == branch
+    assert summary.read_text() == "existing archive\n"
+    summary.write_bytes((source / summary.name).read_bytes())
+
+    retried = _ok(cli(worktree, "push", "--prepared"))
+
+    assert retried["head"] == result["head"]
+    assert not worktree.exists()
+    assert gitx.stdout(tmp_path, "branch", "--list", branch) == ""
+    assert worktree_receipt(tmp_path, slug) == archive_digest(saved)
+
+
+def test_prepared_push_preserves_ignored_user_data_in_external_worktree(tmp_path):
+    repo(tmp_path)
+    remote = _bare_remote(tmp_path, tmp_path)
+    branch = gitx.branch(tmp_path)
+    git(tmp_path, "checkout", "main")
+    worktree = tmp_path.parent / f"{tmp_path.name}-host"
+    git(tmp_path, "worktree", "add", str(worktree), branch)
+    with (tmp_path / ".git/info/exclude").open("a") as excludes:
+        excludes.write("\n.env\n")
+    local_file = worktree / ".env"
+    local_file.write_text("LOCAL_FIXTURE=yes\n")
+    (worktree / "app.py").write_text("VALUE = 1\n")
+    git(worktree, "commit", "-qam", "update the value")
+
+    result = _ok(cli(worktree, "push", "--prepared"))
+
+    assert result["pushed"] and result["head"] == gitx.head(remote)
+    assert "ignored local file: .env" in result["warnings"][0]
+    assert gitx.branch(worktree) == branch
+    assert local_file.read_text() == "LOCAL_FIXTURE=yes\n"
 
 
 def test_prepared_push_on_default_branch_preserves_it(tmp_path):

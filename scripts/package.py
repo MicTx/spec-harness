@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -44,12 +45,10 @@ def resolve_root(start: str | Path = ".") -> Path:
 
 
 def primary_root(root: Path) -> Path:
-    """Return the primary worktree root for shared `.spec` state."""
     return entries[0]["path"].resolve() if (entries := gitx.worktrees(root)) else root
 
 
 def inventory(root: Path, *, include_archived: bool = True) -> list[dict]:
-    """Read-only machine inventory of active and archived v3 packages."""
     result = []
     for archived in (False, True) if include_archived else (False,):
         base = specs_root(root) / "archive" if archived else specs_root(root)
@@ -84,21 +83,21 @@ def inventory(root: Path, *, include_archived: bool = True) -> list[dict]:
     return result
 
 
+def _bound_specs(directory: Path):
+    for spec in sorted(directory.glob("*/spec.md")):
+        with suppress(OSError, ValueError):
+            yield spec.parent.name, extract_branch(spec.read_text(encoding="utf-8"))
+
+
 def worktree_packages(root: Path) -> list[dict]:
-    """Active packages bound inside other worktrees of the same repository."""
-    found, current = [], gitx.toplevel(root)
-    for entry in gitx.worktrees(root):
-        path = entry["path"]
-        if (current is not None and path.resolve() == current) or not (specs := path / ".spec" / "specs").is_dir():
-            continue
-        for child in sorted(specs.iterdir()):
-            if child.is_dir() and child.name != "archive":
-                try:
-                    branch = extract_branch((child / "spec.md").read_text(encoding="utf-8"))
-                    found.append({"slug": child.name, "branch": branch, "worktree": str(path)})
-                except (OSError, ValueError):
-                    continue
-    return found
+    current = gitx.toplevel(root)
+    return [
+        {"slug": slug, "branch": branch, "worktree": str(entry["path"])}
+        for entry in gitx.worktrees(root)
+        if entry["path"].resolve() != current
+        for slug, branch in _bound_specs(specs_root(entry["path"]))
+        if slug != "archive"
+    ]
 
 
 def resolve_slug(root: Path, explicit: str | None = None, *, allow_unbound: bool = False) -> str:
@@ -107,13 +106,8 @@ def resolve_slug(root: Path, explicit: str | None = None, *, allow_unbound: bool
         if explicit not in packages:
             raise ValueError(f"active package not found: {explicit}")
         return explicit
-    branch, matches = gitx.branch(root), []
-    for slug in packages:
-        try:
-            if extract_branch((specs_root(root) / slug / "spec.md").read_text(encoding="utf-8")) == branch:
-                matches.append(slug)
-        except (OSError, ValueError):
-            continue
+    branch = gitx.branch(root)
+    matches = [slug for slug, bound in _bound_specs(specs_root(root)) if slug != "archive" and bound == branch]
     if len(matches) == 1:
         return matches[0]
     if not branch and len(packages) == 1 and gitx.toplevel(root) is None:
@@ -140,23 +134,10 @@ def resolve_slug(root: Path, explicit: str | None = None, *, allow_unbound: bool
 
 
 def _scan_archived_branches(root: Path) -> dict[str, str]:
-    """Linear archive scan returning slug -> bound branch for parseable specs."""
-    archive = specs_root(root) / "archive"
-    branches: dict[str, str] = {}
-    if not archive.is_dir():
-        return branches
-    for child in sorted(archive.iterdir()):
-        if not child.is_dir():
-            continue
-        try:
-            branches[child.name] = extract_branch((child / "spec.md").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-    return branches
+    return dict(_bound_specs(specs_root(root) / "archive"))
 
 
 def archived_branch_index(root: Path) -> dict[str, str]:
-    """Disk-cached archive branch index keyed by archive dir mtime and entry count."""
     archive = specs_root(root) / "archive"
     if not archive.is_dir():
         return {}
@@ -165,7 +146,7 @@ def archived_branch_index(root: Path) -> dict[str, str]:
     except OSError:
         return {}
     cache = root / ".spec" / "cache" / "archive-index.json"
-    try:
+    with suppress(OSError, ValueError, TypeError, KeyError):
         data = json.loads(cache.read_text(encoding="utf-8"))
         branches = data["branches"]
         if (
@@ -175,22 +156,21 @@ def archived_branch_index(root: Path) -> dict[str, str]:
             and all(isinstance(key, str) and isinstance(value, str) for key, value in branches.items())
         ):
             return branches
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
     branches = _scan_archived_branches(root)
-    try:
+    with suppress(OSError):
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(
-            json.dumps({"archive_ns": archive_ns, "count": len(branches), "branches": branches}, sort_keys=True),
-            encoding="utf-8",
-        )
-    except OSError:
-        pass
+        data = {"archive_ns": archive_ns, "count": len(branches), "branches": branches}
+        cache.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
     return branches
 
 
 class NoArchivedPackage(ValueError):
     """No archive binds the requested branch; unpackaged work may remain."""
+
+
+def standard_archives(root: Path, slugs: list[str]) -> list[str]:
+    archive = specs_root(root) / "archive"
+    return [s for s in slugs if package_kind((archive / s / "spec.md").read_text(encoding="utf-8")) != "quick"]
 
 
 def resolve_archived_slug(root: Path, explicit: str | None = None, *, latest_quick: bool = False) -> str:
@@ -202,10 +182,10 @@ def resolve_archived_slug(root: Path, explicit: str | None = None, *, latest_qui
         return explicit
     branch = gitx.branch(root)
     matches = sorted(slug for slug, bound in archived_branch_index(root).items() if bound == branch)
+    if latest_quick and len(matches) > 1:
+        matches = standard_archives(root, matches) or matches[-1:]
     if len(matches) == 1:
         return matches[0]
-    if latest_quick and matches and all("_quick-" in slug for slug in matches):
-        return matches[-1]
     if not matches:
         raise NoArchivedPackage("no archived package binds the current branch")
     raise ValueError("multiple archived packages bind the current branch: " + ", ".join(matches))

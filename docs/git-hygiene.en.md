@@ -90,7 +90,7 @@ Before each checkpoint, remove temporary files, empty generated directories and 
 
 `/spec push` reviews outgoing commits and working changes, removes confirmed task debris, updates affected docs and examples, and reruns relevant checks. For quick and unpackaged work, `spec.py push --json` returns `unpackaged`. Commit the reviewed changes by topic, then use `spec.py push --prepared` to check the clean tree and complete delivery. Default and protected branches push in place. A failed default-branch push or remote branch deletion keeps the local delivery branch for retry. Remote deletion requires the verified source head.
 
-Delivery reclaims only the bound branch's checkout. For earlier deliveries, `doctor --fix` scans this repository's linked worktrees across hosts. External checkouts require matching archive binding and a valid HEAD `Spec-Proof` digest. Active packages, unsaved evidence and unrecognized ignored files prevent removal. Cleanup warnings are reported separately from merge success.
+After verifying publication of the default branch and deleting the remote delivery ref, Spec saves Quick archives and Git receipts in the primary checkout before removing the merged worktree and local branch. A conflicting archive or failed save preserves the source for retry and reports the cause. `push --prepared` can reclaim the host checkout verified by that delivery. Other external checkouts still require a matching archive binding and HEAD `Spec-Proof` for cleanup with `doctor --fix`. Cleanup can discard recognized ignored caches and `.DS_Store`. Active packages, unsaved evidence and unrecognized ignored files prevent removal.
 
 ### Safety Invariants
 

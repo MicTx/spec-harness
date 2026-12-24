@@ -282,7 +282,7 @@ def test_push_keeps_dirty_linked_worktree_and_reports_cleanup_warning(tmp_path):
     git(repo, "worktree", "add", str(linked), f"spec/{slug}")
     (linked / "dirty.txt").write_text("keep me\n", encoding="utf-8")
 
-    result = push._remove_linked_worktrees(repo, f"spec/{slug}")
+    result, _ = push._cleanup_delivery(repo, f"spec/{slug}")
 
     assert result == [{"path": str(linked), "removed": False, "warning": "worktree has uncommitted changes"}]
     assert linked.exists()

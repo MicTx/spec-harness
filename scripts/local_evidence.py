@@ -11,9 +11,9 @@ from contextlib import suppress
 from pathlib import Path
 
 import gitx
-from ledger import archive_digest
+from ledger import _freeze_path, archive_digest, atomic_write_text
 from path_safety import validate_source_tree
-from pkg_parse import PROTECTED, extract_branch
+from pkg_parse import PROTECTED, SLUG_RE, extract_branch, package_dir, package_kind
 
 MARKER_NAME = "spec-local-evidence.json"
 EVIDENCE_DIRS = ("specs", "docs", "plans", "archive", "autoplan", "autorun", "artifacts", "cache")
@@ -31,10 +31,8 @@ def is_evidence_path(path: str) -> bool:
 
 
 def _common_dir(root: Path) -> Path | None:
-    if not (raw := gitx.git(root, "rev-parse", "--git-common-dir", check=False).stdout.strip()):
-        return None
-    p = Path(raw)
-    return (p if p.is_absolute() else root / p).resolve()
+    raw = gitx.git(root, "rev-parse", "--git-common-dir", check=False).stdout.strip()
+    return (root / raw).resolve() if raw else None
 
 
 def marker_path(root: Path) -> Path | None:
@@ -84,7 +82,6 @@ def _edit_exclude(root: Path, add: tuple[str, ...] = (), drop: set[str] = set(),
 
 
 def ensure_runtime_ignores(root: Path) -> list[str]:
-    """Hide always-local Spec runtime files in shared info/exclude without touching .gitignore."""
     with suppress(OSError):
         return _edit_exclude(root, add=(RUNTIME_EXCLUDE_HEADER, *RUNTIME_IGNORE_RULES))
     return []
@@ -94,18 +91,18 @@ def prune_quick_exclude(root: Path, slug: str) -> bool:
     return bool(_edit_exclude(root, drop={f"/.spec/specs/{_escape_slug(slug)}/"}))
 
 
-def ignore_package(root: Path, slug: str) -> None:
-    """Exclude only this worktree delivery, without changing repository evidence policy."""
-    safe = _escape_slug(slug)
-    rules = () if is_local(root) else (f"/.spec/specs/{safe}/", f"/.spec/specs/archive/{safe}/")
+def ignore_package(root: Path, slug: str, *, archived: bool = False) -> None:
+    paths = [f".spec/specs/archive/{slug}"]
+    if not archived:
+        paths.append(f".spec/specs/{slug}")
+    rules = tuple(f"/{_escape_slug(p)}/" for p in paths) if archived or not is_local(root) else ()
     _edit_exclude(root, add=rules, err="quick delivery requires Git metadata")
-    for path in (f".spec/specs/{slug}", f".spec/specs/archive/{slug}"):
+    for path in paths:
         if gitx.git(root, "check-ignore", "--no-index", "-q", f"{path}/spec.md", check=False).returncode != 0:
             raise ValueError("project ignore rules would expose quick evidence; use a standard package")
 
 
 def ensure(root: Path) -> None:
-    """Install shared local rules; leave repository and unrelated excludes alone."""
     if (common := _common_dir(root)) is None:
         raise ValueError("purge requires a Git worktree")
     if (marker := common / MARKER_NAME).is_symlink():
@@ -136,7 +133,6 @@ def _tracked(root: Path) -> list[str]:
 
 
 def untrack(root: Path) -> int:
-    """Retire index entries, never force away staged content or remove files."""
     if not (before := _tracked(root)):
         return 0
     if missing := [n for n in before if not os.path.lexists(root / n)]:
@@ -151,7 +147,6 @@ def untrack(root: Path) -> int:
 
 
 def purge(root: Path, dry_run: bool = False) -> dict:
-    """Report or localize known records, without commits, pushes or history edits."""
     root = gitx.toplevel(root) or root
     tracked, files = _tracked(root), _files(root)
     report = dict(local_mode=is_local(root), scopes=list(SCOPES), dry_run=dry_run)
@@ -178,26 +173,58 @@ def preflight_archive(root: Path, slug: str) -> None:
             raise ValueError(f"local archive already exists: {target}")
 
 
-def sync_archive(root: Path, destination: Path, slug: str) -> str | None:
-    """Preserve the archive before linked-worktree cleanup; never overlay one."""
-    if not is_local(root):
+def sync_archive(root: Path, archive: Path, slug: str, *, quick: bool = False) -> str | None:
+    if not quick and not is_local(root):
         return None
-    if (target := _archive_target(root, slug)).resolve() == destination.resolve():
+    target = _archive_target(root, slug)
+    if target == archive:
         return str(target)
+    if archive.resolve() != archive:
+        raise ValueError(f"archive source must not be symlinked: {archive}")
+    validate_source_tree(archive)
     if target.exists():
-        raise ValueError(f"local archive already exists: {target}")
-    validate_source_tree(destination)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".spec-archive-", dir=target.parent) as temp:
-        shutil.copytree(destination, staged := Path(temp) / slug)
-        staged.rename(target)
+        validate_source_tree(target)
+        if not quick or archive_digest(target) != archive_digest(archive):
+            raise ValueError(f"local archive already exists: {target}")
+    if quick:
+        _save_quick_receipt(root, target.parents[3], archive)
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".spec-archive-", dir=target.parent) as temp:
+            shutil.copytree(archive, staged := Path(temp) / slug)
+            staged.rename(target)
     return str(target)
 
 
-def removal_warning(primary: Path, wt: Path, branch: str, target: str) -> str:
-    """Require a Spec location or a delivery receipt bound to this checkout, regardless of host."""
+def _save_quick_receipt(root: Path, primary: Path, archive: Path) -> None:
+    slug = archive.name
+    receipt, saved = (_freeze_path(package_dir(wt, slug)) for wt in (root, primary))
+    if any(path.resolve() != path for path in (receipt, saved)):
+        raise ValueError(f"Quick receipt must not be symlinked: {slug}")
+    proof = receipt.read_text(encoding="ascii")
+    lines = proof.splitlines()
+    if len(lines) < 2 or lines[-1] != archive_digest(archive):
+        raise ValueError(f"Quick archive receipt mismatch: {slug}")
+    ignore_package(primary, slug, archived=True)
+    if saved.exists():
+        if saved.read_text(encoding="ascii") != proof:
+            raise ValueError(f"Quick receipt already exists: {saved}")
+    else:
+        atomic_write_text(saved, proof, replace=False)
+
+
+def preserve_quick_archives(wt: Path) -> None:
+    for spec_file in (wt / ".spec/specs/archive").glob("*/spec.md"):
+        slug = spec_file.parent.name
+        spec = spec_file.read_text(encoding="utf-8")
+        if SLUG_RE.fullmatch(slug) and package_kind(spec) == "quick":
+            sync_archive(wt, spec_file.parent, slug, quick=True)
+
+
+def removal_warning(primary: Path, wt: Path, branch: str, target: str, *, prepared: bool = False) -> str:
     specs = wt / ".spec/specs"
-    if not branch.startswith("spec/") or wt.parent != (primary / ".spec/worktrees").resolve():
+    managed = branch.startswith("spec/") and wt.parent == (primary / ".spec/worktrees").resolve()
+    if not (managed or prepared and not branch.startswith("release/")):
         message = gitx.stdout(wt, "log", "-1", "--format=%B")
         claim = re.search(r"(?m)^Spec: ([\w-]+)\nSpec-Proof: ([a-f0-9]{64})$", message)
         owned = False
@@ -218,7 +245,8 @@ def removal_warning(primary: Path, wt: Path, branch: str, target: str) -> str:
     for name in gitx.git(wt, "ls-files", "-oi", "--exclude-standard", "-z").stdout.split("\0"):
         if not name or name.startswith((".spec/cache/", ".pytest_cache/", ".ruff_cache/")):
             continue
-        if name.endswith(".pyc") and Path(name).parent.name == "__pycache__":
+        file = Path(name)
+        if file.name == ".DS_Store" or file.suffix == ".pyc" and file.parent.name == "__pycache__":
             continue
         src, dst = wt / name, primary / name
         if name.startswith(".spec/specs/archive/") and dst.is_file() and src.is_file() and src.resolve() == src:
@@ -254,22 +282,15 @@ def _scan_hygiene(top: Path, primary: Path, common: Path):
     freezes, stale_frz = common / "spec-freezes", []
     archive_roots = {*(d / "archive" for d in dirs), primary / ".spec/specs/archive"}
     for p in sorted(freezes.iterdir()) if freezes.is_dir() else ():
-        if (
-            p.is_file()
-            and not p.is_symlink()
-            and p.name not in active
-            and not any(
-                (sp := ar / p.name / "spec.md").is_file()
-                and re.search(r"(?m)^- kind: quick\s*$", sp.read_text("utf-8", "replace"))
-                for ar in archive_roots
-            )
-        ):
+        if not p.is_file() or p.is_symlink() or p.name in active:
+            continue
+        specs = (ar / p.name / "spec.md" for ar in archive_roots)
+        if not any(sp.is_file() and package_kind(sp.read_text("utf-8", "replace")) == "quick" for sp in specs):
             stale_frz.append(p)
     return missing, dead, prunable, stale_wts, stale_frz, kept
 
 
 def audit_hygiene(root: Path, *, fix: bool = False) -> dict:
-    """Audit (and optionally safely clean) runtime ignores, merged worktrees, and orphan freezes."""
     if (top := gitx.toplevel(root)) is None or (common := _common_dir(top)) is None:
         return {"applicable": False, "clean": True}
     primary = entries[0]["path"].resolve() if (entries := gitx.worktrees(top)) else top

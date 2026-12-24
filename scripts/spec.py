@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import coordination
@@ -176,10 +177,8 @@ def delivery_check(root: Path, slug: str, args: argparse.Namespace, *, recover: 
         finding = gate.finding("delivery-error", str(exc), action="inspect-delivery")
         result = gate.add(dict(findings=[], parked=[], tree_fp=None), finding)
         if package.package_dir(root, slug).is_dir():
-            try:
+            with suppress(*DELIVERY_ERRORS):
                 gate.record(root, slug, result, probe=probe)
-            except DELIVERY_ERRORS:
-                pass
     if result.get("archived"):
         return result
     if not result.get("archive"):
@@ -343,8 +342,10 @@ def main(argv: list[str] | None = None) -> int:
                     emit(args, dict(result, next=route.completion_card(slug, "merge" if pending else "push")))
                     return 0
             primary = package.primary_root(root) if local_evidence.is_local(root) else root
-            if primary != root and branch in package.archived_branch_index(primary).values():
-                raise ValueError(f"archived package for {branch} exists only in the primary worktree {primary}")
+            if primary != root:
+                matches = [s for s, bound in package.archived_branch_index(primary).items() if bound == branch]
+                if package.standard_archives(primary, matches):
+                    raise ValueError(f"archived package for {branch} exists only in the primary worktree {primary}")
             if args.prepared:
                 result = push.deliver(root, None, push_enabled=True)
                 emit(args, dict(result, state="delivered", slug=branch, next="Verified the remote head."))
@@ -352,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
                 files = [p for p in gitx.dirty_paths(root, exclude=()) if package.product_path(os.fsencode(p))]
                 emit(args, dict(state="unpackaged", slug=branch, files=files, next=route.UNPACKAGED_NEXT))
             return 0
-        elif args.command == "next":
+        if args.command == "next":
             if args.task:
                 result = route.task_brief(root, package.resolve_slug(root, args.slug), args.task)
             else:
@@ -363,15 +364,13 @@ def main(argv: list[str] | None = None) -> int:
                         raise
             emit(args, result)
             return 0
-        else:
-            try:
-                slug = package.resolve_slug(root, args.slug, allow_unbound=args.command in {"plan-lint", "plan-go"})
-            except ValueError as exc:
-                if (
-                    args.command != "done" and (args.command != "check" or args.check_only)
-                ) or "multiple active packages" in str(exc):
-                    raise
-                slug, recover = package.resolve_archived_slug(root, args.slug), True
+        try:
+            slug = package.resolve_slug(root, args.slug, allow_unbound=args.command in {"plan-lint", "plan-go"})
+        except ValueError as exc:
+            recovering = args.command == "done" or args.command == "check" and not args.check_only
+            if not recovering or "multiple active packages" in str(exc):
+                raise
+            slug, recover = package.resolve_archived_slug(root, args.slug), True
         if args.command == "diff":
             result = package.revision_summary(root, slug)
         elif args.command == "plan-lint":

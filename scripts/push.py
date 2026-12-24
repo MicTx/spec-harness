@@ -19,9 +19,7 @@ class HandoffBlocked(ValueError):
         self.subject = subject
 
 
-# `.spec` state Spec itself writes into a worktree: untracked copies of it must
-# not count as target dirt, but a delivery branch that changes the same path
-# keeps the block because the merge could overwrite the user's copy.
+# Allow untracked Spec state only when the merge won't overwrite it.
 SPEC_STATE_PATHS = (".spec/charter.md", ".spec/cache", ".spec/worktrees")
 
 
@@ -43,17 +41,16 @@ def _target_worktree(root: Path, branch: str, target: str) -> Path | None:
     if branch == target or not (worktrees := gitx.worktrees(root)):
         raise ValueError(f"cannot resolve worktrees for delivery from {branch} into {target}")
 
-    def single_entry(name: str, role: str) -> Path | None:
-        entries = _branch_entries(worktrees, name)
+    delivery_entries, target_entries = (_branch_entries(worktrees, name) for name in (branch, target))
+    for role, name, entries in (("delivery", branch, delivery_entries), ("target", target, target_entries)):
         if len(entries) > 1:
             paths = ", ".join(str(e["path"]) for e in entries)
             raise ValueError(f"multiple worktrees are bound to {role} branch {name}: {paths}")
-        return entries[0]["path"] if entries else None
-
-    delivery, current = single_entry(branch, "delivery"), gitx.toplevel(root)
+    delivery = delivery_entries[0]["path"] if delivery_entries else None
+    current = gitx.toplevel(root)
     if not delivery or current != delivery.resolve():
         raise ValueError(f"delivery must run from the bound worktree {delivery}; current worktree is {current}")
-    target_worktree = single_entry(target, "target")
+    target_worktree = target_entries[0]["path"] if target_entries else None
     primary = worktrees[0]["path"].resolve()
     if not target_worktree and current != primary and current.parent != (primary / ".spec/worktrees").resolve():
         detail = f"cannot switch external worktree {delivery} to {target}; check out {target} in {primary} first"
@@ -64,22 +61,28 @@ def _target_worktree(root: Path, branch: str, target: str) -> Path | None:
     return target_worktree
 
 
-def _remove_linked_worktrees(root: Path, branch: str) -> list[dict]:
-    worktrees, removed = gitx.worktrees(root), []
+def _cleanup_delivery(
+    anchor: Path, branch: str, *, delivered: tuple[Path, str] | None = None, prepared: bool = False
+) -> tuple[list[dict], list[str]]:
+    worktrees, removed = gitx.worktrees(anchor), []
+    current, target = gitx.toplevel(anchor), gitx.branch(anchor)
+    verified = prepared and delivered is not None
     for entry in _branch_entries(worktrees[1:], branch):
-        path = entry["path"]
-        if path.resolve() == gitx.toplevel(root):
+        path = entry["path"].resolve()
+        if path == current:
             continue
-        warning = local_evidence.removal_warning(worktrees[0]["path"], path, branch, gitx.branch(root))
-        if not warning and (res := gitx.git(root, "worktree", "remove", str(path), check=False)).returncode:
+        try:
+            if delivered:
+                if (path, gitx.head(path)) != delivered or gitx.branch(path) != branch:
+                    raise ValueError("delivery worktree changed before cleanup")
+                local_evidence.preserve_quick_archives(path)
+            primary = worktrees[0]["path"].resolve()
+            warning = local_evidence.removal_warning(primary, path, branch, target, prepared=verified)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            warning = str(exc)
+        if not warning and (res := gitx.git(anchor, "worktree", "remove", str(path), check=False)).returncode:
             warning = res.stderr.strip() or "worktree remove failed"
         removed.append(dict(path=str(path), removed=not warning, **({"warning": warning} if warning else {})))
-    return removed
-
-
-def _cleanup_delivery(anchor: Path, branch: str) -> tuple[list[dict], list[str]]:
-    """Remove clean unlocked linked worktrees, prune metadata, and delete merged branch."""
-    removed = _remove_linked_worktrees(anchor, branch)
     gitx.git(anchor, "worktree", "prune", check=False)
     with suppress(OSError):
         (anchor / ".spec" / "worktrees").rmdir()
@@ -213,10 +216,6 @@ def _deliver(root: Path, slug: str | None, push_enabled: bool) -> dict:
     if archive and archive.is_dir():
         finish = "push" if push_enabled else "merge"
         package.append_run(archive, {"kind": "handoff", "finish": finish, "ts": package.now()})
-    removed, warnings = _cleanup_delivery(merge_wt, branch)
-    result = dict(branch=branch, target=target, merged=True, pushed=push_enabled, head=head)
-    if removed:
-        result["worktrees"] = removed
-    if warnings:
-        result["warnings"] = warnings
-    return result
+    removed, warnings = _cleanup_delivery(merge_wt, branch, delivered=(root.resolve(), source), prepared=slug is None)
+    cleanup = {key: value for key, value in dict(worktrees=removed, warnings=warnings).items() if value}
+    return dict(branch=branch, target=target, merged=True, pushed=push_enabled, head=head, **cleanup)

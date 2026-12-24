@@ -45,7 +45,7 @@ def runs(package: Path) -> list[dict]:
     return list(records)
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, replace: bool = True) -> None:
     if path.is_symlink():
         raise ValueError(f"refusing to write symlink target: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -54,10 +54,10 @@ def atomic_write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(text)
-        os.replace(tmp_path, path)
-    except Exception:
+        install = os.replace if replace else os.link
+        install(tmp_path, path)
+    finally:
         tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def append_run(package: Path, record: dict) -> None:

@@ -6,6 +6,13 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.9.1] - 2026-12-24
+
+### Fixed
+
+- Push saves Quick archives and their Git receipts in the primary checkout before removing the merged worktree and local branch.
+- A prepared push can reclaim its verified host checkout. Cleanup removes recognized ignored debris and reports archive conflicts or unsaved local files that prevent removal.
+
 ## [3.9.0] - 2026-12-24
 
 ### Added
