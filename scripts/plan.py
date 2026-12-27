@@ -17,10 +17,11 @@ from local_evidence import ensure_runtime_ignores, ignore_package, prune_quick_e
 
 # isort: off
 from package import SLUG_RE, TASK_RE, amend_authorized, append_run, boundaries_overlap, criteria, dependency_errors
-from package import extract_branch, foreign_index_paths, frozen_charter, goal_fingerprint, now, package_baseline
-from package import package_dir, package_kind, package_review_required, parse_charter, parse_forks, parse_tasks
-from package import path_matches, primary_root, product_path, read_package, repair_origin, require_execution_started
-from package import runs, scope_patterns, seal_freeze, section, specs_root, staged_product_tree, tree_fingerprint
+from package import extract_branch, foreign_index_paths, frozen_charter, goal_fields, goal_fingerprint, now
+from package import package_baseline, package_dir, package_kind, package_review_required, parse_charter, parse_forks
+from package import parse_tasks, path_matches, primary_root, product_path, read_package, repair_origin
+from package import require_execution_started, runs, scope_patterns, seal_freeze, specs_root, staged_product_tree
+from package import tree_fingerprint
 
 # isort: on
 from runtime_budget import project_verify_timeout
@@ -170,21 +171,19 @@ def lint(
         gaps.append(_gap(rule, detail, ask, task_id))
 
     if "spec-format: 3" not in spec:
-        return {
-            "ready": False,
-            "gaps": [
-                _gap("PLAN-004", "package is not spec-format: 3", "Use the v3 format; migration is not supported.")
-            ],
-        }
+        add("PLAN-004", "package is not spec-format: 3", "Use the v3 format; migration is not supported.")
+        return {"ready": False, "gaps": gaps}
     policy = policy or package_baseline(package).get("charter") or charter.resolve(root, spec)
     gaps.extend(_charter_gaps(policy))
     scope = scope_patterns(spec)
     if not scope:
         add("PLAN-002", "Scope.in is empty", "List the paths this package may change.")
-    goal = dict(line.split(":", 1) for line in section(spec, "Goal") if ":" in line)
-    for name in ("goal", "done means"):
-        if not goal.get(name, "").strip():
-            add("PLAN-004", f"Goal.{name} is missing", "State the observable outcome.")
+    goal = goal_fields(spec)
+    if sum(line.strip() == "## Goal" for line in spec.splitlines()) > 1:
+        add("PLAN-004", "Multiple Goal sections", "Keep one ## Goal section.")
+    for name in ("goal", "done means", "constraints"):
+        if (name != "constraints" or name in goal) and not goal.get(name):
+            add("PLAN-004", f"Goal.{name} is missing, empty or repeated", "State it once in ## Goal.")
     if package_kind(spec) == "repair":
         # Repair packages keep thin planning but must stay anchored to a real archived delivery.
         origin = repair_origin(spec)
@@ -207,11 +206,8 @@ def lint(
             add("PLAN-004", f"spec.md references unknown task {token}", "Point at an existing task id.")
     criterion_lines = criteria(spec)
     criterion_ids = {key for key, _, _ in criterion_lines}
-    if (
-        not criterion_lines
-        or len(criterion_ids) != len(criterion_lines)
-        or any(not k or not t for k, t, _ in criterion_lines)
-    ):
+    missing = not criterion_lines or any(not k or not t for k, t, _ in criterion_lines)
+    if missing or len(criterion_ids) != len(criterion_lines):
         add("PLAN-004", "Criteria are missing, empty or duplicated", "Use unique observable criteria.")
     criteria_tasks = [task_id for _key, _text, task_id in criterion_lines]
     for task_id in criteria_tasks:
@@ -220,6 +216,7 @@ def lint(
     durations: dict[str, float] = {}
     tracked_files = gitx.git(root, "ls-files", "-z", text=False).stdout.split(b"\0")
     tracked_paths = [os.fsdecode(path) for path in tracked_files if path]
+    forks = parse_forks(spec)
     for task in records:
         if task.origin not in VALID_ORIGINS:
             add("PLAN-004", f"invalid origin {task.origin}", "Use planned, emergent, or support.", task.id)
@@ -232,7 +229,7 @@ def lint(
             if scope and not _scope_covers(pattern, scope):
                 add("PLAN-002", f"{clean} outside Scope.in", "Amend scope or move the task boundary.", task.id)
             token = _irreversible_token(clean)
-            if token and not any(token in fork["text"] or clean in fork["text"] for fork in parse_forks(spec)):
+            if token and not any(token in fork["text"] or clean in fork["text"] for fork in forks):
                 msg = f"{clean} is an irreversible surface with no matching fork"
                 add("PLAN-003", msg, "Add an F with user pre-authorization.", task.id)
         if task.id not in criteria_tasks and task.origin not in {"support", "emergent"}:
@@ -277,7 +274,7 @@ def lint(
                 gaps.append(
                     dict(_gap("PLAN-002", msg, "Split boundaries or add depends-on.", first.id), severity="warning")
                 )
-    for fork in parse_forks(spec):
+    for fork in forks:
         if not fork["pick"] or not fork["by"]:
             add("PLAN-003", fork["id"], "Choose an option and cite its authority.")
         elif ("不可逆" in fork["reversal"] or "irreversible" in fork["reversal"].lower()) and not re.fullmatch(

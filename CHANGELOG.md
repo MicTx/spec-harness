@@ -6,6 +6,20 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-27
+
+### Added
+
+- An optional `constraints` line in `## Goal` records required methods and limits. Active `next`, `status`, worker briefs and review context now carry `done_means` and `constraints` through handoffs and retries.
+
+### Changed
+
+- Planning guidance separates suggested fixes from explicit requirements. Agents compare alternatives against the same observable outcome, consult current primary sources when needed and explain changes of approach.
+
+### Fixed
+
+- Briefs read the goal from its own section and reserve space for the outcome and constraints ahead of worker notes. Planning catches duplicate goal fields, and a changed frozen goal blocks task handoff and review until restored.
+
 ## [3.9.2] - 2026-12-25
 
 ### Fixed

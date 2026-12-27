@@ -24,7 +24,7 @@ GIT_DENY = "Spec owns Git actions while a package is active; use spec.py verify/
 GIT_PROTECT = "Spec protects checkpointed work while a package is active; use spec.py verify/check or /spec push."
 # Hard host ceiling for any injected context; the tier budget is usually lower.
 CONTEXT_LIMIT = 1500
-DELIVER_NEXT = "All work is verified — run spec.py check to deliver."
+DELIVER_NEXT = "All work is verified at task level. Check the outcome and constraints, then run spec.py check."
 REPLAN_NEXT = "Replan from the evidence: choose a distinct testable approach and preserve the frozen acceptance."
 STOP_EVIDENCE = {"gate", "run", "park", "unblock", "amend", "park-decision"}
 
@@ -547,18 +547,16 @@ def _new_execution_evidence(current: dict, prior: list[dict]) -> bool:
 
 def _replan_reason(route, root: Path, slug: str, brief: dict, task: str) -> str:
     """Ask the agent to plan from evidence without changing goal, proof or authority."""
-    goal = str(brief.get("goal") or "").removeprefix("goal:").strip()
     scoped = [item for item in brief.get("criteria", []) if item.get("task") == task and not item.get("passed")]
     acceptance = "; ".join(_short_line(f"{item['id']} {item['text']}", 72) for item in scoped[:2])
-    lines = [REPLAN_NEXT, f"Evidence: .spec/specs/{slug}/runs.jsonl"]
-    if goal:
-        lines.append("Goal: " + _short_line(goal, 90))
+    lines = [REPLAN_NEXT, f"Evidence: .spec/specs/{slug}/runs.jsonl", *route.goal_lines(brief, 72)]
     if acceptance:
         lines.append("Criteria: " + acceptance)
     if task:
         lines.append(f"Task: {_short_line(task, 60)}. Test a new hypothesis or finish an independent ready card.")
     prefix = "\n".join(lines)
-    next_step = route.brief(root, slug, projection=brief, budget=route.BRIEF_BUDGET - len(prefix) - 1)
+    action = dict(brief, goal="", done_means="", constraints="")
+    next_step = route.brief(root, slug, projection=action, budget=route.BRIEF_BUDGET - len(prefix) - 1)
     return (prefix + "\n" + next_step)[: route.BRIEF_BUDGET]
 
 
@@ -617,7 +615,11 @@ def _settle(
     if state == "stalled" and brief["recovery"].get("blocked"):
         return Action(context=("stalled: " + route.brief(root, slug, projection=brief))[: route.BRIEF_BUDGET])
     kind = current.get("kind", "run")
-    resume_reason = DELIVER_NEXT if state == "deliver" else route.brief(root, slug, projection=brief)
+    resume_reason = (
+        "\n".join([DELIVER_NEXT, *route.goal_lines(brief, 180)])
+        if state == "deliver"
+        else route.brief(root, slug, projection=brief)
+    )
     if kind in {"unblock", "amend", "park-decision"} or (kind == "park" and state in {"run", "deliver"}):
         return Action(block=True, reason=resume_reason)
     if (

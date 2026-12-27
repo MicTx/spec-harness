@@ -61,13 +61,11 @@ def read_archived_package(root: Path, slug: str) -> tuple[Path, str, str]:
 
 
 def section(spec: str, name: str) -> list[str]:
-    lines = spec.splitlines()
-    try:
-        start = next(index for index, line in enumerate(lines) if line.strip() == f"## {name}") + 1
-    except StopIteration:
+    lines = iter(spec.splitlines())
+    if not any(line.strip() == f"## {name}" for line in lines):
         return []
     result = []
-    for line in lines[start:]:
+    for line in lines:
         if line.startswith("## "):
             break
         if line.startswith("- "):
@@ -113,50 +111,21 @@ def parse_charter(spec: str) -> dict[str, str]:
 
 
 def amend_authorized(by: str, v2: str) -> bool:
-    """Whether an amendment authority satisfies the package's own V2.
-
-    A strict package accepts only ``user <reference>``. Adjacent work accepts
-    the same vocabulary ``decide`` and plan.lint accept for reversible forks:
-    ``V<n>``, ``F<n>`` or ``user <reference>``.
-    """
-    value = by.strip()
-    if not value:
-        return False
-    return bool(re.fullmatch(r"user \S.*" if v2 == "strict" else r"(V[1-7]|F\d+|user .+)", value))
+    """Strict packages require user authority. Others also allow charter and fork decisions."""
+    return bool(re.fullmatch(r"user \S.*" if v2 == "strict" else r"(V[1-7]|F\d+|user .+)", by.strip()))
 
 
 def scope_patterns(spec: str, include: bool = True) -> list[str]:
-    """Return normalized Scope.in / Scope.out globs.
-
-    A scope line may carry several comma-separated patterns.  Treating the
-    whole line as one pattern silently made every multi-path scope unusable.
-    """
+    """Each Scope.in or Scope.out line may contain several comma-separated paths."""
     prefix = "in:" if include else "out:"
-    result: list[str] = []
-    for line in section(spec, "Scope"):
-        if not line.startswith(prefix):
-            continue
-        for item in line[len(prefix) :].split(","):
-            pattern = item.strip()
-            if pattern:
-                result.append(pattern)
-    return result
+    rows = (line[len(prefix) :] for line in section(spec, "Scope") if line.startswith(prefix))
+    return [item.strip() for row in rows for item in row.split(",") if item.strip()]
 
 
 def parse_forks(spec: str) -> list[dict[str, str]]:
-    result = []
-    for line in section(spec, "Forks"):
-        match = re.match(r"(F\d+)\s*\|(.*)", line)
-        if match:
-            result.append(
-                {
-                    "id": match.group(1),
-                    "text": match.group(2),
-                    "pick": field(line, "pick"),
-                    "by": field(line, "by"),
-                    "reversal": field(line, "reversal"),
-                }
-            )
+    result = parse_ledger(spec, "Forks", "F")
+    for fork in result:
+        fork.update({name: field(fork["text"], name) for name in ("pick", "by", "reversal")})
     return result
 
 
@@ -181,6 +150,16 @@ def criteria(spec: str) -> list[tuple[str, str, str]]:
 def goal_fingerprint(spec: str) -> str:
     """Bind the problem definition independently of decisions and parked items."""
     return hashlib.sha256("\n".join(section(spec, "Goal")).encode()).hexdigest()
+
+
+def goal_fields(spec: str) -> dict[str, str]:
+    """Expose only outcome fields. A repeated field has no unambiguous value."""
+    fields = {}
+    for line in section(spec, "Goal"):
+        key, sep, value = line.partition(":")
+        if sep and key in ("goal", "done means", "constraints"):
+            fields[key] = value.strip() if key not in fields else ""
+    return fields
 
 
 @dataclass

@@ -1,7 +1,8 @@
 """Go-freeze integrity: goal_fp, the Go-time command table and authorized revisions.
 
-Four red/green proofs:
+Red/green proofs:
 
+- the same retry outcome admits a different fix while an explicit method remains binding;
 - a Goal-section rewrite after plan-go is blocked while a Criteria edit is not;
 - a strict package rejects an unauthorized verify change until a ``by: user``
   amend record exists, and rejects ``by: V1`` there;
@@ -19,8 +20,9 @@ from pathlib import Path
 
 import gate
 import package
+import pytest
 
-from tests.v3_support import SLUG, cli, make_package, repo
+from tests.v3_support import SLUG, cli, git, make_package, repo
 
 
 def _records(pkg: Path) -> list[dict]:
@@ -43,6 +45,81 @@ def _strict_package(root: Path, verify: str = "test -f app.py") -> Path:
     pkg = make_package(root, verify=verify)
     _edit(pkg / "spec.md", "- V2 scope: adjacent-fixes | charter.md", "- V2 scope: strict | charter.md")
     return pkg
+
+
+@pytest.mark.parametrize("required", [False, True], ids=["suggested-button", "required-button"])
+def test_export_retries_distinguish_the_goal_from_the_proposed_fix(tmp_path, required):
+    """Run the tutorial's two failure cases with one frozen command across all candidates."""
+    repo(tmp_path)
+    app = tmp_path / "app.py"
+
+    def implement(key, disable):
+        app.write_text(f"""class Exporter:
+    def __init__(self, folder):
+        self.folder, self.files, self.enabled = folder, {{}}, True
+
+    def click(self, request_id, content):
+        if self.enabled:
+            self.enabled = {not disable}
+            return self.export(request_id, content)
+
+    def export(self, request_id, content):
+        key = {key}
+        if key not in self.files:
+            path = self.folder / f'{{len(self.files)}}.csv'
+            path.write_text(content)
+            self.files[key] = path
+        return self.files[key]
+""")
+
+    implement("len(self.files)", False)
+    (tmp_path / "check_export.py").write_text("""import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from app import Exporter
+
+with TemporaryDirectory() as folder:
+    api = Exporter(Path(folder))
+    first = api.click("first", "same data")
+    retry = api.export(request_id="first", content="same data")
+    assert retry == first and len(list(Path(folder).glob("*.csv"))) == 1, "duplicate on retry"
+    second = api.export(request_id="second", content="same data")
+    assert second != first and first.read_text() == second.read_text() == "same data", "lost distinct request"
+    if "--require-button" in sys.argv:
+        assert not api.enabled and api.click("third", "more") is None, "button still active"
+""")
+    git(tmp_path, "add", "app.py", "check_export.py")
+    git(tmp_path, "commit", "-qm", "Reproduce timeout retries through the existing export API")
+    command = "python3 -B check_export.py" + (" --require-button" if required else "")
+    pkg = make_package(tmp_path, verify=command, expect="red")
+    tutorial = (Path(__file__).resolve().parents[1] / "docs/tutorial.md").read_text(encoding="utf-8")
+    example = tutorial.split("```markdown\n", 1)[1].split("```", 1)[0]
+    if required:
+        example = example.replace("要不点完就禁用按钮", "必须点完就禁用按钮")
+        example = example.replace("- constraints: ", "- constraints: 点击后必须禁用按钮，")
+        example += "- C3 | 点击后禁用按钮 | task-export\n"
+    (pkg / "spec.md").write_text(f"<!-- spec-format: 3 -->\n{example}## Scope\n- in: app.py\n", encoding="utf-8")
+    _edit(pkg / "tasks.md", "task-value", "task-export")
+    assert cli(tmp_path, "plan-go").returncode == 0
+    assert _records(pkg)[0]["exit"] != 0
+    for key, failure in (("len(self.files)", "duplicate on retry"), ("content", "lost distinct request")):
+        implement(key, True)
+        rejected = cli(tmp_path, "verify", "task-export")
+        assert rejected.returncode == 1 and failure in rejected.stderr
+        card = json.loads(rejected.stdout)["next"]
+        assert "重试" in card["done_means"] and ("必须禁用按钮" in card["constraints"]) == required
+        assert card["task"]["verify"] == command and not any(row["passed"] for row in card["criteria"])
+
+    implement("request_id", False)
+    if required:
+        rejected = cli(tmp_path, "verify", "task-export")
+        assert rejected.returncode == 1 and "button still active" in rejected.stderr
+        implement("request_id", True)
+    verified = cli(tmp_path, "verify", "task-export")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    delivered = cli(tmp_path, "check")
+    assert delivered.returncode == 0, delivered.stdout + delivered.stderr
+    assert json.loads(delivered.stdout)["next"]["state"] == "delivered"
 
 
 def test_goal_edit_after_go_is_blocked(tmp_path):

@@ -12,7 +12,9 @@ PENDING_LIMIT = 5
 PENDING_CLUE_MAX = 160
 PROMPT_SESSIONS = 8
 # Reject clues that could impersonate hook protocol lines.
+GOAL_LABELS = {"goal": "Goal", "done_means": "Done when", "constraints": "Constraints"}
 PROTOCOL_PREFIXES = ("Next:", "Pending:", "Parked:", "Failure:", "Spec ", "Scope:", "Charter:")
+PROTOCOL_PREFIXES += tuple(f"{name}:" for name in GOAL_LABELS.values())
 
 
 def _clean_pending(value: object) -> list[str]:
@@ -50,13 +52,7 @@ def _pending_task(state: dict) -> str:
 def snapshot_write(package: Path, event: dict, brief: dict) -> None:
     task = brief.get("task") or {}
     task_id = task.get("id") if isinstance(task, dict) else ""
-    attempts = len(
-        [
-            record
-            for record in runs(package)
-            if record.get("kind", "run") == "run" and task_id and record.get("task") == task_id
-        ]
-    )
+    attempts = sum(1 for r in runs(package) if task_id and r.get("kind", "run") == "run" and r.get("task") == task_id)
     previous = snapshot_read(package)
     # Omitted clues preserve their original task anchor; empty clears them.
     explicit = "pending" in event
@@ -125,6 +121,7 @@ def prompt_token(package: Path, brief: dict) -> str:
     """Deduplicate meaningful routing changes rather than ledger timestamps."""
     unblock = next((record for record in reversed(runs(package)) if record.get("kind") == "unblock"), {})
     payload = {
+        "goal": [brief.get(k) for k in GOAL_LABELS],
         "progress": brief.get("progress_token") or brief.get("progress"),
         "state": brief.get("state"),
         "task": brief.get("task"),

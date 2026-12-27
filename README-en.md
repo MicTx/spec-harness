@@ -71,6 +71,8 @@ Enable the skill in a project and state the goal:
 /spec Fix the export API permission check for admins and regular users
 ```
 
+Describe what you want and any solution you have in mind. If you suggest disabling a button to prevent duplicate exports, the agent checks whether retries can also cause duplicates. Explicit requirements travel with the task. When fresh information matters, the host checks primary sources against the project. [See the example](docs/loop-continuity.md#choosing-a-solution).
+
 Without a bound package, `/spec` enters the `plan` planning flow. A bound package before Go enters `update`, an internal route, not a command. Installation registers only the single `/spec` skill entry and sweeps legacy `spec-autorun` and per-stage files. After Go, keep the frozen goal and acceptance, resolve reversible in-scope work, and park decisions that need authorization. Acceptance checks use ordinary tasks and verification commands.
 
 | Invocation / Intent | Purpose |

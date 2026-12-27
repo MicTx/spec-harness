@@ -253,6 +253,12 @@ def verify_groups(records: list[Task]) -> dict[str, list[str]]:
     return groups
 
 
+def goal_error(spec: str, baseline: dict) -> str:
+    if baseline.get("goal_fp") and goal_fingerprint(spec) != baseline["goal_fp"]:
+        return "problem definition changed after plan-go"
+    return ""
+
+
 def frozen_commands(directory: Path, spec: str, records: list[Task], *, legacy: bool = False) -> list[str]:
     baseline = package_baseline(directory)
     if not _freeze_valid(directory, baseline):
@@ -260,9 +266,8 @@ def frozen_commands(directory: Path, spec: str, records: list[Task], *, legacy: 
     frozen = set(baseline.get("task_ids") or [])
     if not baseline.get("goal_fp") or not frozen:
         return []
-    errors = []
+    errors = [error] if (error := goal_error(spec, baseline)) else []
     checks = (
-        (goal_fingerprint(spec) != baseline["goal_fp"], "problem definition changed after plan-go"),
         (
             not {tuple(r) for r in baseline.get("criteria", [])} <= set(criteria(spec)),
             "acceptance criteria changed after plan-go",

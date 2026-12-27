@@ -22,14 +22,14 @@ from ledger import RUN_DURATION, TEMP_ROOT, VOLATILE_OUTPUT, _checkpoint_receipt
 from ledger import _freeze_valid, append_run, atomic_write_text, checkpoint_receipt, clear_freeze  # noqa: F401
 from ledger import criteria_status, delivery_receipt, effective_finish, failure_signature  # noqa: F401
 from ledger import frozen_charter, frozen_commands, gate_actions, handoff_completed, latest_gate  # noqa: F401
-from ledger import latest_runs, now, package_baseline  # noqa: F401
+from ledger import goal_error, latest_runs, now, package_baseline  # noqa: F401
 from ledger import park_decisions, pending_parked, record_digest, require_execution_started, runs  # noqa: F401
 from ledger import seal_freeze, subprocess_output, task_records, verify_groups, worktree_receipt  # noqa: F401
 from pkg_parse import _READ_PACKAGE_CACHE, PROTECTED, SLUG_RE, TASK_BLOCK_RE, TASK_RE, Task, _file_stamp  # noqa: F401
 from pkg_parse import _portable_path, amend_authorized, boundaries_overlap, criteria, dependency_errors  # noqa: F401
-from pkg_parse import extract_branch, field, glob_overlap, goal_fingerprint, package_dir, package_kind  # noqa: F401
-from pkg_parse import package_review_required, parallel_waves, parse_charter, parse_forks, parse_ledger  # noqa: F401
-from pkg_parse import parse_tasks, path_matches, read_archived_package, read_package, ready_tasks  # noqa: F401
+from pkg_parse import extract_branch, field, glob_overlap, goal_fields, goal_fingerprint, package_dir  # noqa: F401
+from pkg_parse import package_kind, package_review_required, parallel_waves, parse_charter, parse_forks  # noqa: F401
+from pkg_parse import parse_ledger, parse_tasks, path_matches, read_archived_package, read_package, ready_tasks  # noqa: F401
 from pkg_parse import render_task_marks, repair_origin, scope_patterns, section, specs_root, topological_tasks  # noqa: F401
 # isort: on
 

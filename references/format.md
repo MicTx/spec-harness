@@ -1,6 +1,6 @@
 # V3 package
 
-Create both files in `.spec/specs/YYYY-MM-DD_slug/`. Example for `app.py` initially containing `VALUE = 0`.
+In `.spec/specs/YYYY-MM-DD_slug/` create both files. Assume `app.py` has `VALUE = 0`.
 
 `spec.md`
 
@@ -25,19 +25,21 @@ Create both files in `.spec/specs/YYYY-MM-DD_slug/`. Example for `app.py` initia
   - expect: red
 ```
 
-Every `task-` reference must resolve. IDs are permanent slugs, never renumbered. Use one repeatable backticked shell command per task. Optional fields include `expect: red` or `green`, `depends-on: task-id` and `origin: planned|emergent|support`.
+Task IDs are never renumbered. Resolve every `task-` reference. Give each task one repeatable backticked command. Optional fields include `expect: red` or `green`, `depends-on: task-id` and `origin: planned|emergent|support`.
 
-Boundaries are comma-separated POSIX paths. Literal paths include descendants. `*`, `?` and `[]` stay within components. `**` spans directories. Prefix creatable paths with `new:`.
+Boundaries use comma-separated POSIX paths. Literals include descendants. `*`, `?`, `[]` stay in a component. `**` spans directories. Prefix creatable paths with `new:`.
 
-Full v3 remains valid. Optional lines by section:
+Use one `## Goal` and one line per field. Go freezes the section. Store only shareable text.
 
-- Goal — `- literal ask: <quote>`, `- review: required` for independent candidate review. Repairs require both `- kind: repair` and `- repair-of: <archived-slug>`. Same gate.
+Optional fields follow.
+
+- Goal — `- constraints: <required limits or method>`, `- literal ask: <quote>` for reference only, `- review: required` for independent review. Repairs add `- kind: repair` and `- repair-of: <archived-slug>` under the same gate.
 - Scope — `- out: publication`
 - Charter — `- V4 finish: commit | card`
 - Assumptions — `- A1 | fact | probe:` followed by a backticked read-only command and `| CONFIRMED`
 - Forks — `- F1 | when: condition | a) one b) two | pick: a | by: V6 | reversal: reversible`
 - Decisions and Parked — see [decisions](exec.md#decisions).
 
-Omit `## Binding`. Go writes `branch` and UTC `frozen` once. Any prewritten non-protected branch must match the checkout.
+Omit `## Binding`. Go writes `branch` and UTC `frozen`. Prewritten branches must match and be unprotected.
 
-Trust `runs.jsonl` checkpoint, block, amend and unblock records over task marks or advisory `state.json`. Review verdicts bind `product_tree`. Final gate stores its Git ID and one `checks` entry per distinct command.
+`runs.jsonl` outranks task marks and `state.json`. Reviews bind `product_tree`. Final gate stores its Git ID and one `checks` entry per distinct command.

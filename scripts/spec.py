@@ -132,8 +132,10 @@ def run_review(root: Path, slug: str, args: argparse.Namespace) -> dict:
     directory, spec, tasks = package.require_execution_started(root, slug)
     records = package.parse_tasks(tasks)
     patterns = tuple(p for t in records for p in t.globs)
-    base = str(package.package_baseline(directory).get("head") or "") or gitx.head(root)
+    baseline = package.package_baseline(directory)
+    goal = route.goal_context(spec, baseline)
     if args.context:
+        base = baseline.get("head") or gitx.head(root)
         with gitx.temporary_index(root) as env:
             package.refresh_product_tree(root, env)
             tree = package.owned_product_tree(root, env, patterns, gitx.head(root))
@@ -141,10 +143,9 @@ def run_review(root: Path, slug: str, args: argparse.Namespace) -> dict:
             changed = [os.fsdecode(p) for p in raw.split(b"\0") if p and package.product_path(p)]
             stat = gitx.git(root, "diff", "--stat", base, tree, env=env).stdout.strip()[:2000]
             diff = gitx.git(root, "diff", "--no-color", base, tree, env=env).stdout[:6000]
-        goal = next((ln[2:].strip() for ln in spec.splitlines() if ln.startswith("- goal:")), "")
         crit = [{"id": k, "text": t, "task": tid} for k, t, tid in package.criteria(spec)]
         return dict(
-            slug=slug, goal=goal, criteria=crit, product_tree=tree, changed_files=changed, diff_stat=stat, diff=diff
+            slug=slug, **goal, criteria=crit, product_tree=tree, changed_files=changed, diff_stat=stat, diff=diff
         )
     by, summary = args.by.strip(), (args.summary or "").strip()
     if not by or not summary:
@@ -246,7 +247,10 @@ def emit(args: argparse.Namespace, result: dict) -> None:
         t0, t1 = result["tracked_before"], result["tracked_after"]
         print(f"purge: local={result['local_mode']}, tracked={t0}->{t1}, files={result['files_on_disk']}")
     elif "diff_stat" in result:
-        print(f"{result['slug']} review context ({result['product_tree'][:12]}): {result['goal']}")
+        print(f"{result['slug']} review context ({result['product_tree'][:12]})")
+        print(*route.goal_lines(result), sep="\n")
+        for item in result["criteria"]:
+            print(f"{item['id']} {item['text']} ({item['task']})")
         print("Changed: " + (", ".join(result["changed_files"]) or "none"))
         for block in (result["diff_stat"], result["diff"]):
             if block:

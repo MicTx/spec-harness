@@ -36,14 +36,14 @@ mkdir -p ".spec/specs/$SLUG"
 
 ## Goal
 - goal: 修复加法结果
-- done means: 现有测试通过
+- done means: 调用 add(2, 3) 得到 5
 
 ## Scope
 - in: calc.py
 - out: 新依赖
 
 ## Criteria
-- C1 | 加法行为正确 | task-add
+- C1 | add(2, 3) 返回 5 | task-add
 ```
 
 将任务保存为 `.spec/specs/$SLUG/tasks.md`。`expect: red` 会在 Go 时运行基线探测，确认测试能复现当前错误：

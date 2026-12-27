@@ -13,7 +13,17 @@ On `main`, Stop follows actual verification evidence, not a fixed round counter.
 | Only the log changes, the candidate tree recurs, or the host replays a callback | Do not start another turn on that evidence. For example, unchanged trees with noisy logs or returning trees (A → B → A) stop immediately. |
 | Only blocked work remains, or a decision needs authorization | End automatic continuation and preserve the evidence and pending decision. Independent ready work can still proceed. |
 
-A replan includes the frozen goal, affected open criteria, and the path to `runs.jsonl`. It changes the approach, not acceptance. For a final verify, a repeated blocker earns another turn when both the tested product tree and failure diagnostic are new. Signatures discount runner noise but distinguish exit statuses, including an explicit exit `124` versus a timeout. Stop has no round quota; the [task failure gate](../references/exec.md#failure-ladder) and manual `check` still apply.
+A replan includes the goal, success condition, explicit constraints, affected open criteria and the path to `runs.jsonl`. Keep acceptance fixed as you test a new approach. For full values use `spec.py next --json` (`done_means`, `constraints`). For a final verify, a repeated blocker earns another turn when both the tested product tree and failure diagnostic are new. Signatures discount runner noise but distinguish exit statuses, including an explicit exit `124` versus a timeout. Stop has no round quota; the [task failure gate](../references/exec.md#failure-ladder) and manual `check` still apply.
+
+## Choosing a solution
+
+Suppose a user suggests disabling the export button to prevent duplicate files. A timeout can trigger a retry after the server has written the first file. Test both paths with the same command. A retried request should reuse its result, while two distinct requests with identical data should still produce two files. If the user requires the button to be disabled, preserve and test that behavior too.
+
+Write the outcome in `goal`, the observable success condition in `done means` and any explicit limits or required method in one optional `constraints` line under `## Goal`. A sanitized `literal ask` stays in the package for reference. Handoffs carry the outcome and constraints. The host checks for gaps between the requested outcome and what the commands prove.
+
+When asked for research or when the decision depends on changing facts, the host may consult current primary sources within the user's permissions. Keep private material local. Check the date, relevant version and behavior in the repository. Cite material findings in a fork or decision and disclose uncertainties if offline. The CLI makes no web searches.
+
+The design draws on [XYEval](https://arxiv.org/abs/2609.23939) for misleading suggestions, [TiGanEval](https://arxiv.org/abs/2610.17757) for requirements discoverable from the project, and [research on process adherence](https://arxiv.org/abs/2612.12229) for the limits of outcome tests. Our regression tests check the handoff and verification behavior. They do not measure a model's ability to infer intent.
 
 ## What came from Loop Transformer research?
 
