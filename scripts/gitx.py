@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 try:
@@ -22,6 +24,7 @@ GIT_CONTEXT = frozenset(
 GIT_ENV_PREFIXES = ("GIT_CONFIG_", "GIT_OBJECT_DIRECTORY")
 GIT_TRANSPORT = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "SSH_ASKPASS", "GIT_ASKPASS", "GIT_SSH_VARIANT"})
 LEGACY_GIT_HOOK_MARKER = b"SPEC_CHECK_ALL_SCRIPT"
+_HOOK_VIEW: ContextVar[dict] = ContextVar("hook_git_view", default={})
 CANDIDATE_TOOLCHAIN_DIRS = (
     "node_modules .next .nuxt .venv venv .tox .pytest_cache .mypy_cache .ruff_cache vendor Pods target build dist"
 ).split()
@@ -40,9 +43,29 @@ def git(root: Path, *args: str, check: bool = True, remote: bool = False, **opti
     return subprocess.run(cmd, capture_output=True, text=text, check=check, env=env, **options)
 
 
+@contextmanager
+def hook_snapshot(root: Path):
+    """Batch one event's read-only metadata. Detached or incomplete results use the usual queries."""
+    paths = ("--git-common-dir", "--git-path", "spec-freezes", "--git-path", "hooks")
+    rows = stdout(root, "rev-parse", *paths, "HEAD", "--symbolic-full-name", "HEAD", check=False).splitlines()
+    view = {}
+    if len(rows) == 5 and rows[4].startswith("refs/heads/") and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", rows[3]):
+        rows[4] = rows[4].removeprefix("refs/heads/")
+        view = dict(zip(("common", "freezes", "hooks", "head", "branch"), rows))
+    token = _HOOK_VIEW.set({root: view})
+    try:
+        yield
+    finally:
+        _HOOK_VIEW.reset(token)
+
+
+def hook_value(root: Path, key: str) -> str:
+    return _HOOK_VIEW.get().get(root, {}).get(key, "")
+
+
 def legacy_git_hooks(root: Path, *, retire: bool = False) -> list[str]:
     """Retire (rename) pre-v3 Spec Git hooks marked with LEGACY_GIT_HOOK_MARKER."""
-    hooks = git(root, "rev-parse", "--git-path", "hooks", check=False).stdout.strip()
+    hooks = hook_value(root, "hooks") or stdout(root, "rev-parse", "--git-path", "hooks", check=False)
     found, stamp = [], time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + f".{time.time_ns() % 10**9:09d}Z"
     for path in [root / hooks / n for n in ("pre-commit", "pre-push")] if hooks else []:
         backup = path.with_name(f"{path.name}.spec-retired-{stamp}")
@@ -155,7 +178,7 @@ def materialize_tree(root: Path, env: dict, tree: str, commit: str) -> Path:
 
 
 def branch(root: Path) -> str:
-    return stdout(root, "branch", "--show-current", check=False)
+    return hook_value(root, "branch") or stdout(root, "branch", "--show-current", check=False)
 
 
 def toplevel(root: Path) -> Path | None:
@@ -163,7 +186,7 @@ def toplevel(root: Path) -> Path | None:
 
 
 def head(root: Path) -> str:
-    return stdout(root, "rev-parse", "HEAD", check=False)
+    return hook_value(root, "head") or stdout(root, "rev-parse", "HEAD", check=False)
 
 
 def default_branch(root: Path) -> str:
@@ -198,7 +221,7 @@ def dirty_paths(root: Path, exclude: tuple[str, ...] = (".spec/",)) -> list[str]
 
 
 def lock_dir(root: Path) -> Path:
-    return root / stdout(root, "rev-parse", "--git-common-dir") / "spec-locks"
+    return root / (hook_value(root, "common") or stdout(root, "rev-parse", "--git-common-dir")) / "spec-locks"
 
 
 @contextmanager

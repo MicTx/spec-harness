@@ -7,13 +7,13 @@ case "$0" in
 esac
 
 if [ -f "$directory/spec-probe.awk" ]; then
-  probe=$(printf '%s' "$payload" | awk -f "$directory/spec-probe.awk" 2>/dev/null) || probe='!'
+  probe=$(printf '%s' "$payload" | LC_ALL=C awk -f "$directory/spec-probe.awk" 2>/dev/null) || probe='!'
 else
   probe='!'
 fi
 
 case "$probe" in
-  C*) target=${probe#C}; target=${target:-"$PWD"} ;;
+  C*|N*) target=${probe#?}; target=${target:-"$PWD"} ;;
   *) target='' ;;
 esac
 
@@ -168,4 +168,12 @@ resolve_python || {
   emit_degraded "Python 3 not found" "$@"
   exit 0
 }
+# Only pre_tool can stop at a proven no-op. Keep the diagnostics above
+# and send older probes (C) and inconclusive input (!) to the dispatcher.
+case "$in_spec:$probe" in
+  1:N*)
+    if [ "$#" = 3 ] && [ "$1" = --host ] && [ "$3" = pre_tool ]; then exit 0; fi
+    if [ "$#" = 1 ] && [ "$1" = pre_tool ]; then exit 0; fi
+    ;;
+esac
 printf '%s\n' "$payload" | exec "$python_bin" "$runtime" "$@"

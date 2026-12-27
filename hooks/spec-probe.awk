@@ -5,9 +5,14 @@ function advance(    char, start, hex, code) {
   escaped = 0
   value = ""
   if (token == "\"") {
+    start = position
     while (position <= size) {
       char = substr(input, position++, 1)
-      if (char == "\"") { token = "string"; return }
+      if (char == "\"") {
+        token = "string"
+        value = substr(input, start, position - start - 1)
+        return
+      }
       if (char == "\\") {
         escaped = 1
         code = substr(input, position++, 1)
@@ -16,10 +21,7 @@ function advance(    char, start, hex, code) {
           if (hex !~ /^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$/) bad = 1
           position += 4
         } else if (index("\"\\/bfnrt", code) == 0) bad = 1
-      } else {
-        if (char ~ /[[:cntrl:]]/) bad = 1
-        value = value char
-      }
+      } else if (char ~ /[[:cntrl:]]/) bad = 1
     }
     bad = 1
     return
@@ -32,7 +34,7 @@ function advance(    char, start, hex, code) {
   token = "scalar"
 }
 
-function parse_value(depth,    key, key_escape, target) {
+function parse_value(depth,    key, target) {
   if (depth > 128) { bad = 1; return }
   if (token == "{") {
     advance()
@@ -40,11 +42,14 @@ function parse_value(depth,    key, key_escape, target) {
     while (!bad) {
       if (token != "string") { bad = 1; return }
       key = value
-      key_escape = escaped
-      if (depth == 1 && key_escape) ambiguous = 1
+      if (escaped) ambiguous = 1
       advance()
       if (token != ":") { bad = 1; return }
       advance()
+      # adapters.decode can select a top-level or nested command. Require
+      # every occurrence to be plain text without Git; never parse shell here.
+      if (key == "command" && (token != "string" || escaped ||
+          value !~ /^[A-Za-z0-9_.\/@:=,+% -]*$/ || index(tolower(value), "git"))) guard = 1
       target = depth == 1 && (key == "cwd" || key == "workspaceRoot" || key == "workingDirectory")
       if (target) {
         if (token != "string" || escaped) ambiguous = 1
@@ -76,5 +81,8 @@ END {
   if (token != "{") bad = 1
   else parse_value(1)
   if (bad || ambiguous || token != "") print "!"
-  else print "C" (paths["cwd"] ? paths["cwd"] : paths["workspaceRoot"] ? paths["workspaceRoot"] : paths["workingDirectory"])
+  else {
+    cwd = paths["cwd"] ? paths["cwd"] : paths["workspaceRoot"] ? paths["workspaceRoot"] : paths["workingDirectory"]
+    print (guard ? "C" : "N") cwd
+  }
 }

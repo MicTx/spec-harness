@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,38 +44,29 @@ def _spec_root(event: dict) -> Path | None:
     return root if root and (root / ".spec").exists() else None
 
 
-def _git_dir(root: Path) -> Path | None:
-    """Return the repository's git dir, following a worktree gitfile."""
-    marker = root / ".git"
+def _read_text(path: Path) -> str:
     try:
-        if marker.is_dir():
-            return marker
-        if marker.is_file():
-            for line in marker.read_text(encoding="utf-8", errors="replace").splitlines():
-                if line.startswith("gitdir:"):
-                    t = Path(line.split(":", 1)[1].strip())
-                    return t if t.is_absolute() else (root / t).resolve()
+        return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return ""
+
+
+def _git_dir(root: Path) -> Path | None:
+    marker = root / ".git"
+    if marker.is_dir():
+        return marker
+    if marker.is_file() and (match := re.search(r"(?m)^gitdir:(.+)$", _read_text(marker))):
+        return (root / match.group(1).strip()).resolve()
     return None
 
 
 def _head_branch(root: Path) -> str:
-    """Return the checked-out branch name without spawning git."""
-    if (git_dir := _git_dir(root)) is None:
-        return ""
-    try:
-        head = git_dir.joinpath("HEAD").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return ""
-    return head.split("ref: refs/heads/", 1)[1].strip() if head.startswith("ref: refs/heads/") else ""
+    """Read the current binding without starting Git in the command guard."""
+    head = _read_text(gd / "HEAD").strip() if (gd := _git_dir(root)) else ""
+    return head.removeprefix("ref: refs/heads/").strip() if head.startswith("ref: refs/heads/") else ""
 
 
-def _spec_branch(spec_path: Path, *, active: bool = False) -> str:
-    try:
-        text = spec_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
+def _spec_branch(text: str, *, active: bool = False) -> str:
     if not (match := re.search(r"^- branch:\s*`?([^\s`;]+)`?", text, re.MULTILINE)):
         return ""
     branch = match.group(1)
@@ -85,27 +77,16 @@ def _spec_branch(spec_path: Path, *, active: bool = False) -> str:
 
 def _primary_root(spec_root: Path) -> Path:
     gd = _git_dir(spec_root)
-    return (
-        gd.parent.parent.parent
-        if gd and gd.parent.name == "worktrees" and gd.parent.parent.name == ".git"
-        else spec_root
-    )
+    return gd.parents[2] if gd and gd.parent.name == "worktrees" and gd.parents[1].name == ".git" else spec_root
 
 
-def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
-    try:
-        spec_text = (child / "spec.md").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", spec_text, re.MULTILINE)
-    if not match and (charter_path := _primary_root(spec_root) / ".spec" / "charter.md").is_file():
-        try:
-            match = re.search(r"^- V4(?:\s+[^:]+)?:\s*([^|\n]+)", charter_path.read_text("utf-8", "replace"), re.M)
-        except OSError:
-            match = None
+def _archived_pending_handoff(spec_root: Path, child: Path, spec_text: str) -> bool:
+    primary = _primary_root(spec_root)
+    pattern = r"(?m)^- V4(?:\s+[^:]+)?:\s*([^|\n]+)"
+    match = re.search(pattern, spec_text) or re.search(pattern, _read_text(primary / ".spec/charter.md"))
     finish = match.group(1).strip() if match else "commit"
     rows, seen_files = [], set()
-    p_arc = _primary_root(spec_root) / ".spec/specs/archive" / child.name / "runs.jsonl"
+    p_arc = primary / ".spec/specs/archive" / child.name / "runs.jsonl"
     for path in (child / "runs.jsonl", spec_root / ".spec/specs/archive" / child.name / "runs.jsonl", p_arc):
         resolved = path.resolve()
         if resolved in seen_files or not path.is_file():
@@ -126,33 +107,20 @@ def _archived_pending_handoff(spec_root: Path, child: Path) -> bool:
     )
 
 
-def _binding_slugs(spec_root: Path) -> tuple[bool, bool]:
-    """Return (active_bound, archived_bound) for the checked-out branch."""
+def _git_binding(spec_root: Path) -> str:
+    """An active package already owns Git. Only unbound branches need the archive scan."""
     if not (branch := _head_branch(spec_root)):
-        return False, False
-    specs = spec_root / ".spec" / "specs"
-    try:
-        children = list(specs.iterdir())
-    except OSError:
-        children = []
-    active = any(
-        c.name != "archive" and c.is_dir() and _spec_branch(c / "spec.md", active=True) == branch for c in children
-    )
-    seen_archives = set()
-    for archive in (specs / "archive", _primary_root(spec_root) / ".spec/specs/archive"):
-        try:
-            if (resolved := archive.resolve()) in seen_archives:
-                continue
-            seen_archives.add(resolved)
-            archived_children = list(archive.iterdir())
-        except OSError:
-            continue
-        if any(
-            c.is_dir() and _spec_branch(c / "spec.md") == branch and _archived_pending_handoff(spec_root, c)
-            for c in archived_children
-        ):
-            return active, True
-    return active, False
+        return ""
+    specs = spec_root / ".spec/specs"
+    for path in specs.glob("*/spec.md"):
+        if path.parent.name != "archive" and _spec_branch(_read_text(path), active=True) == branch:
+            return "active"
+    for root in dict.fromkeys((spec_root, _primary_root(spec_root))):
+        for path in (root / ".spec/specs/archive").glob("*/spec.md"):
+            text = _read_text(path)
+            if _spec_branch(text) == branch and _archived_pending_handoff(spec_root, path.parent, text):
+                return "handoff"
+    return ""
 
 
 def _write_state(memory, package_dir: Path, values: dict) -> None:
@@ -692,10 +660,10 @@ def _pre_tool(event: dict) -> Action:
     owns_git = any(action in {"commit", "push"} for action, _ in invocations)
     destructive_actions = any(a in {"reset", "clean", "stash", "branch", "worktree"} for a, _ in invocations)
     if owns_git or destructive_actions:
-        active, archived = _binding_slugs(spec_root)
-        if owns_git and (active or archived):
+        binding = _git_binding(spec_root)
+        if owns_git and binding:
             return Action(deny=True, reason=GIT_DENY)
-        if destructive_actions and active and (destructive := _git_destructive_reason(invocations)):
+        if destructive_actions and binding == "active" and (destructive := _git_destructive_reason(invocations)):
             return Action(deny=True, reason=destructive)
     return Action()
 
@@ -710,12 +678,12 @@ def _pre_tool_fallback(event: dict, spec_root: Path | None = None) -> Action:
     scan = _raw_git_scan(command)
     if not scan["git"]:
         return Action()
-    active, archived = _binding_slugs(spec_root)
+    binding = _git_binding(spec_root)
     if scan["bypass"]:
         return Action(deny=True, reason="Spec never permits Git hook bypass flags.")
-    if scan["commit_push"] and (active or archived):
+    if scan["commit_push"] and binding:
         return Action(deny=True, reason=GIT_DENY)
-    if scan["destructive"] and active:
+    if scan["destructive"] and binding == "active":
         return Action(deny=True, reason=GIT_PROTECT + " an unparsable command names destructive Git.")
     return Action()
 
@@ -728,15 +696,23 @@ def handle(name: str, event: dict) -> Action:
     if name == "pre_tool":
         return _pre_tool(event)
     # Load the runtime lazily so non-Spec events and Git guards stay cheap.
-    import charter
-    import memory
+    import gitx
     import package
-    import route
 
     try:
         root = package.resolve_root(event.get("cwd") or Path.cwd())
     except (OSError, ValueError):
         return Action()
+    with gitx.hook_snapshot(root) if name in {"start", "prompt"} else nullcontext():
+        return _session(root, name, event)
+
+
+def _session(root: Path, name: str, event: dict) -> Action:
+    import charter
+    import memory
+    import package
+    import route
+
     try:
         slug = package.resolve_slug(root)
     except (OSError, ValueError):

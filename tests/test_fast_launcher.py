@@ -1,7 +1,8 @@
-"""The launcher filters safely without starting Python outside Spec projects."""
+"""Prove which payloads start Python, as well as the resulting host decision."""
 
 import json
 import os
+import shlex
 import statistics
 import subprocess
 import sys
@@ -27,6 +28,93 @@ def _invoke(program, cwd, payload, event="pre_tool", env=None):
     )
 
 
+def _watch_python(tmp_path):
+    marker = tmp_path / "python-ran"
+    python = tmp_path / "python3"
+    python.write_text(f'#!/bin/sh\n: > "$SPEC_TEST_MARKER"\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], SPEC_TEST_MARKER=str(marker))
+    return marker, env
+
+
+def test_active_plain_tools_do_not_start_python(tmp_path):
+    project = tmp_path / "git-project 中文"
+    project.mkdir()
+    repo(project)
+    started_package(project)
+    marker, env = _watch_python(tmp_path)
+    for event in (
+        {"tool_input": {"command": "ls"}},
+        {"toolInput": {"command": "python3 -m pytest -q tests/"}},
+        {"command": "rg -n TODO src", "metadata": {"branch": "git-work"}},
+        {"command": "/bin/cat README.md"},
+        {"tool_name": "Read", "tool_input": {"file_path": "scripts/gitx.py"}},
+    ):
+        payload = json.dumps({"cwd": str(project), **event}, ensure_ascii=False)
+        result = _invoke(["sh", str(LAUNCHER)], tmp_path, payload, env=env)
+        assert result.returncode == 0 and not result.stdout and not result.stderr
+        assert not marker.exists(), event
+
+    # The same bytes on other events still reach the dispatcher, even with a forged event name.
+    payload = json.dumps({"cwd": str(project), "hook_event_name": "PreToolUse", "command": "ls"}, ensure_ascii=False)
+    for event in ("start", "prompt", "stop"):
+        marker.unlink(missing_ok=True)
+        assert _invoke(["sh", str(LAUNCHER)], tmp_path, payload, event=event, env=env).returncode == 0
+        assert marker.is_file(), event
+
+
+def test_ambiguous_commands_still_reach_the_real_guard(tmp_path):
+    repo(tmp_path)
+    started_package(tmp_path)
+    marker, env = _watch_python(tmp_path)
+    for body in (
+        '{"command":"git push"}',
+        '{"command":"git.exe reset --hard"}',
+        '{"command":"git -c core.hooksPath=/tmp status"}',
+        '{"toolInput":{"command":"env A=1 /usr/bin/git commit -m x"}}',
+        '{"command":"","tool_input":{"command":"git stash pop"}}',
+        '{"tool_input":{},"toolInput":{"command":"git clean -fd"}}',
+        '{"command":"ls","command":"git push"}',
+        '{"tool_input":{"command":"ls","command":"git push"}}',
+        '{"tool_input":{"command":"ls"},"tool_input":{"command":"git push"}}',
+        r'{"tool_input":{"comm\u0061nd":"git push"}}',
+        r'{"tool\u005finput":{"command":"git push"}}',
+        r'{"command":"g\u0069t push"}',
+        r'{"command":"g\"i\"t push"}',
+        """{"command":"g'i't push"}""",
+        """{"command":"sh -c 'git push'"}""",
+        '{"command":"ls && git push"}',
+        r'{"command":"ls\ngit commit -m x"}',
+        """{"command":"echo don't && git push"}""",
+    ):
+        marker.unlink(missing_ok=True)
+        direct = _invoke([sys.executable, str(HOOK)], tmp_path, body)
+        assert json.loads(direct.stdout)["decision"] == "block", body
+        filtered = _invoke(["sh", str(LAUNCHER)], tmp_path, body, env=env)
+        assert marker.is_file() and filtered.stdout == direct.stdout, body
+
+
+def test_unproven_payloads_always_fall_back(tmp_path):
+    repo(tmp_path)
+    started_package(tmp_path)
+    marker, env = _watch_python(tmp_path)
+    for payload in (
+        '{"command":"ls",}',
+        '{"command":"ls"} garbage',
+        '{"command":null}',
+        '{"command":["ls"]}',
+        r'{"command":"echo \\x"}',
+        '{"command":"echo hello | wc -c"}',
+        '{"command":"git status"}',
+        '{"command":"ls","toolInput":{"command":"git push"}}',
+        '{"command":"ls","extra":' + "[" * 129 + "]" * 129 + "}",
+    ):
+        marker.unlink(missing_ok=True)
+        result = _invoke(["sh", str(LAUNCHER)], tmp_path, payload, env=env)
+        assert marker.is_file() and result.returncode == 0, payload
+        assert result.stdout == _invoke([sys.executable, str(HOOK)], tmp_path, payload).stdout
+
+
 def test_host_matrix_keeps_all_hosts_with_four_canonical_events():
     sys.path.insert(0, str(ROOT / "hooks"))
     from adapters import EVENTS, HOSTS, capabilities
@@ -36,6 +124,19 @@ def test_host_matrix_keeps_all_hosts_with_four_canonical_events():
     assert all(set(capabilities(host)) <= set(EVENTS) for host in HOSTS)
     assert set(capabilities("pi")) == set(EVENTS)
     assert set(capabilities("dsh")) == {"pre_tool", "stop"}
+
+
+def test_old_or_broken_probe_never_suppresses_python(tmp_path):
+    repo(tmp_path)
+    started_package(tmp_path)
+    marker, env = _watch_python(tmp_path)
+    awk = tmp_path / "awk"
+    for probe in ("echo C", "echo N; exit 1", "exit 127"):
+        awk.write_text(f"#!/bin/sh\ncat >/dev/null\n{probe}\n")
+        awk.chmod(0o755)
+        marker.unlink(missing_ok=True)
+        result = _invoke(["sh", str(LAUNCHER)], tmp_path, '{"command":"git push"}', env=env)
+        assert marker.is_file() and json.loads(result.stdout)["decision"] == "block"
 
 
 def test_launcher_never_invokes_python_outside_spec(tmp_path):
@@ -221,6 +322,9 @@ def test_missing_runtime_degrades_with_exit_zero_and_diagnostic_only_inside_spec
     assert start.returncode == 0
     body = json.loads(start.stdout)
     assert "/spec doctor" in body["hookSpecificOutput"]["additionalContext"]
+
+    pre_tool = _invoke(["/bin/sh", str(launcher)], spec_repo, '{"command":"ls"}', env=env)
+    assert "/spec doctor" in json.loads(pre_tool.stdout)["hookSpecificOutput"]["additionalContext"]
 
     stop = _invoke(["/bin/sh", str(launcher)], spec_repo, json.dumps({"cwd": str(spec_repo)}), event="stop", env=env)
     assert stop.returncode == 0 and stop.stdout == ""

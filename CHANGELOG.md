@@ -6,6 +6,13 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.10.1] - 2026-12-27
+
+### Fixed
+
+- On POSIX hosts, ordinary tool calls such as listing files can now return without starting Python. Possible Git commands and ambiguous input still go through the full guard. Missing runtime diagnostics remain available.
+- Session start and prompt hooks now read Git metadata in one call on an active branch. Each event reads fresh state, including the current worktree’s freeze receipt and shared worker assignments.
+
 ## [3.10.0] - 2026-12-27
 
 ### Added

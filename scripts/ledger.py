@@ -95,8 +95,9 @@ def delivery_receipt(root: Path, slug: str, revision: str = "HEAD") -> tuple[str
 
 def _freeze_path(directory: Path) -> Path:
     root = directory.parents[2]
-    relative = gitx.stdout(root, "rev-parse", "--git-path", f"spec-freezes/{directory.name}")
-    return root / relative
+    if base := gitx.hook_value(root, "freezes"):
+        return root / base / directory.name
+    return root / gitx.stdout(root, "rev-parse", "--git-path", f"spec-freezes/{directory.name}")
 
 
 def seal_freeze(directory: Path) -> None:

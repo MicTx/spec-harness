@@ -3,10 +3,7 @@
 The public snapshot ships tests/ without bench/, so the whole module skips
 itself there exactly like test_bench_speed.py does — which also means the
 meter module is loaded lazily inside each test, never at collection time.
-One real lifecycle run (plan-lint -> plan-go -> verify --all -> check in a
-scratch repository) is kept behind SPEC_OVERHEAD_LIFECYCLE=1 because it
-costs real seconds; the default section run only measures static surfaces,
-which stays fast.
+The release gate uses the same full run and sample count as the CI meter.
 """
 
 from __future__ import annotations
@@ -15,10 +12,12 @@ import importlib.util
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,13 +84,79 @@ def test_byte_metrics_measure_the_active_package(overhead, tmp_path):
     assert metrics["hook_bytes_session_total"] > metrics["hook_bytes_start"]
 
 
-def test_full_run_with_shipped_budget_exits_zero():
-    result = run_meter("--runs", "3", timeout=600)
+def test_full_run_with_shipped_budget_exits_zero(overhead):
+    result = run_meter(timeout=600)
+    assert result.stdout, result.stderr
     payload = json.loads(result.stdout)
-    assert result.returncode == 0, (result.stderr, payload["violations"])
+    if result.returncode:
+        pytest.fail(f"{result.stderr}\n{result.stdout}")
     assert payload["violations"] == []
+    samples = payload["hook_samples_ms"]
+    assert set(samples) == set(overhead.SECTION_KEYS["hooks"])
+    for metric, values in samples.items():
+        assert len(values) == overhead.DEFAULT_RUNS == 15
+        assert round(statistics.median(values), 3) == payload["metrics"][metric]
     assert payload["metrics"]["quick_calls"] == 2
     assert payload["metrics"]["quick_output_bytes"] < 512
+
+
+@pytest.mark.parametrize("reply", ["", "{}", "not JSON", '{"decision":"allow"}', '{"decision":"block"}'])
+def test_meter_rejects_an_inactive_or_broken_guard(overhead, monkeypatch, tmp_path, reply):
+    def fake_hook(event, cwd, env, session="", *, command=None):
+        assert event == "pre_tool" and command.startswith("git commit")
+        return subprocess.CompletedProcess([], 0, reply, "")
+
+    monkeypatch.setattr(overhead, "run_hook", fake_hook)
+    with pytest.raises(overhead.MeterError, match="guard"):
+        overhead.check_active_guard(tmp_path, {})
+
+
+@pytest.mark.parametrize(
+    "context,event,output",
+    [
+        ("inside", "pre_tool", '{"decision":"block"}'),
+        ("inside", "prompt", ""),
+        ("inside", "start", "Spec hook degraded"),
+        ("outside", "pre_tool", "unexpected"),
+    ],
+)
+def test_wrong_behavior_never_counts_as_fast(overhead, monkeypatch, tmp_path, context, event, output):
+    monkeypatch.setattr(overhead, "run_hook", lambda *a, **kw: subprocess.CompletedProcess([], 0, output, ""))
+    with pytest.raises(overhead.MeterError, match=event):
+        overhead.hook_latency(context, event, tmp_path, {}, 1)
+
+
+def test_hook_failure_preserves_all_samples_and_the_original_budget(overhead, monkeypatch, tmp_path, capsys):
+    key = "hook_ms_inside_pre_tool"
+    budgets = overhead.load_budgets(BUDGET)
+    assert budgets[key] == 150
+    assert budgets["hook_ms_inside_prompt"] == budgets["hook_ms_inside_start"] == 500
+    budget = tmp_path / "hook.json"
+    budget.write_text(json.dumps({"schema_version": 1, "budgets": {key: budgets[key]}}))
+    monkeypatch.setattr(overhead, "plain_repo", lambda p, env: p)
+    monkeypatch.setattr(overhead, "start_fixture", lambda scratch, name: scratch.path(name))
+    # Each of the six series includes a cold outlier and a fast sample.
+    ticks = iter([0, 0.500, 1, 1.151, 2, 2.001] * 6)
+    monkeypatch.setattr(overhead, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    controls = []
+
+    def fake_hook(event, cwd, env, session="", *, command=None):
+        output = ""
+        if command:
+            controls.append((cwd.name, command))
+            output = json.dumps({"decision": "block", "hookSpecificOutput": {"permissionDecision": "deny"}})
+        elif cwd.name == "inside" and event != "pre_tool":
+            output = json.dumps(
+                {"hookSpecificOutput": {"additionalContext": f"Spec {overhead.FIXTURE_SLUG}: task-value"}}
+            )
+        return subprocess.CompletedProcess([], 0, output, "")
+
+    monkeypatch.setattr(overhead, "run_hook", fake_hook)
+    assert overhead.main(["--sections", "hooks", "--budget", str(budget), "--runs", "3"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["hook_samples_ms"][key] == [500, 151, 1]
+    assert payload["violations"] == [{"metric": key, "kind": "exceeded", "value": 151, "limit": 150}]
+    assert len(controls) == 1 and controls[0][0] == "inside" and controls[0][1].startswith("git commit")
 
 
 def test_budget_violation_exits_one_and_names_the_metric(overhead, tmp_path):
