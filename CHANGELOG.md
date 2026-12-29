@@ -6,6 +6,13 @@ All notable user-facing changes to Spec Harness are recorded here. Internal deve
 
 ## [Unreleased]
 
+## [3.10.2] - 2026-12-29
+
+### Fixed
+
+- The Spec skill now asks the main agent to check the actual worker model and set reasoning effort before every delegation, including retries. If the host cannot identify the model or provide the required effort, the main agent stops and explains why.
+- For mechanical tasks, the main agent supplies the exact steps, limits and acceptance checks. Workers execute once and return evidence. The main agent diagnoses failures instead of asking workers to retry on their own.
+
 ## [3.10.1] - 2026-12-27
 
 ### Fixed

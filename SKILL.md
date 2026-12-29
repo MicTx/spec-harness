@@ -7,26 +7,27 @@ description: >-
 
 # Spec
 
-In the target checkout, `spec.py` means `python3 <skill-dir>/scripts/spec.py`. `--json` adds detail. Never run slash intents in a shell.
+In the target checkout `spec.py` = `python3 <skill-dir>/scripts/spec.py`. Details: `--json`. Never run slash commands in shell.
 
-Start from the user-visible outcome. Honor explicit constraints and required methods. Treat suggestions as hypotheses. For material choices, compare alternatives, check current primary sources as needed and test locally. Explain departures with evidence. Never infer permission.
+Honor user-visible outcomes, constraints and required methods. Treat suggestions as hypotheses. For key choices compare options, check primary sources as needed and test locally. Justify deviations with evidence. Never infer permission.
 
-Match goal and branch. With `.spec/specs/`, refresh stale or absent briefs via `spec.py status`. Enter the `elsewhere` worktree. Check drafts first.
+Match goal/branch. Check drafts first. Refresh missing/stale `.spec/specs/` briefs via `spec.py status`. Enter `elsewhere` worktree.
 
 `/spec` routes an unbound goal to `plan`, an unfrozen bound package to `update`, a frozen one to `spec.py next`.
 
-- `/spec <goal>` starts or resumes. `/spec plan <goal>` drafts, lints and freezes a [plan](references/plan.md). Until `plan-go` edit only the [package](references/format.md). Use its checkout.
-- `/spec repair <slug>` links a new plan to an archive.
-- `/spec run [goal]` follows `next`. Only explicit small reversible fixes with a clean branch and no drafts or active work use the uncommitted [two-call quick path](references/exec.md#quick-path).
-- Standard tasks require verified checkpoint commits. For `Parallel:` or workers, read [coordination](references/exec.md#standard-path) before editing. Clean within task scope. Run `spec.py verify <id>`.
-- On failure, required review or `reset_recommended`, follow [recovery](references/exec.md#delivery-recovery).
-- `/spec check` runs `spec.py check`. Report outcome, evidence and finish. `--check-only` diagnoses. `/spec push` follows [delivery](references/git.md#push).
-- `/spec status` shows next action and counts. `/spec doctor` diagnoses runtime and hooks. `/spec purge` untracks records, keeps files. `/spec learn [topic]` [distills project lessons](references/exec.md#learning).
+- `/spec <goal>` starts/resumes. `/spec plan <goal>` [plans](references/plan.md); edit only the [package](references/format.md) in its checkout until `plan-go`.
+- `/spec repair <slug>` plans against an archive.
+- `/spec run [goal]` follows `next`. Uncommitted [two-call quick path](references/exec.md#quick-path): explicit small reversible fixes only, clean named branch, no drafts or active work.
+- Before every delegation and before editing with `Parallel:` or workers, follow [preflight](references/exec.md#standard-path).
+- Remove scoped debris and empty generated dirs. Standard tasks need `spec.py verify <id>` checkpoint commits.
+- Failure, required review or `reset_recommended`: [recover](references/exec.md#delivery-recovery).
+- Before `/spec check` audit scope, callers, deps and docs for dead code, duplicates and stale links. Fix proven leftovers; keep and flag doubts. Run `spec.py check`; report outcome, evidence and finish. `--check-only` diagnoses.
+- `/spec push`: [delivery](references/git.md#push). `/spec status`: next action and counts. `/spec doctor`: runtime and hooks. `/spec purge`: untrack records, keep files. `/spec learn [topic]`: [distill lessons](references/exec.md#learning).
 
 ## Autonomy Contract
 
-The user is the last resort, not the first. To climb the ladder, use repository facts, frozen policy, then reversible in-scope decisions. Re-asking what evidence already answers is a violation. [Park](references/exec.md#decisions) missing authority (at most four cards, once per package). Continue independent work. Never delegate repairs to users.
+Ask the user as a last resort, not the first. To climb the ladder, use repo facts, frozen policy, then reversible in-scope decisions. Re-asking what evidence already answers is a violation. [Park](references/exec.md#decisions) missing authority (at most four cards, once per package). Continue independent work. Never delegate repairs to users.
 
-Check authority before commits. Spec owns [Git](references/git.md). Never bypass hooks or stash, reset or absorb user work. Dependencies and compatibility breaks require charter authority. Irreversible forks require `by: user <reference>`.
+Spec owns [Git](references/git.md). Check commit authority. Never bypass hooks or stash, reset or absorb user work. Dependencies and compatibility breaks need charter authority. Irreversible forks require `by: user <reference>`.
 
 [Design](references/philosophy.md) · `spec-harness update` (`--check`, fallback `~/.local/bin/spec-harness`).

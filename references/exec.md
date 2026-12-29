@@ -1,52 +1,64 @@
 # Execution
 
-Use the bound checkout. Before verify remove task debris and empty generated directories. Before check audit scoped files, callers, dependencies and docs for obsolete code, duplication and stale links. Fix proven leftovers, preserve and report uncertain files. Rerun checks.
-
 ## Quick path
 
-Require a clean named branch, no drafts or active package, 1–2 exact product files and a real test. Use standard for UI, secrets, migrations, config, wildcards, unrelated edits, unavailable services or handoff.
+Entry rules plus 1-2 exact files and a real test. Standard for UI, secrets, migrations, config, globs, unrelated edits, missing services or handoff.
 
-1. `spec.py quick 'goal' --path FILE [--path FILE2] --verify 'test'`. Use `--done 'observable outcome'` if distinct.
-2. Edit only those files. `spec.py check` tests once, saves a local receipt and leaves edits unstaged. No commit, merge or push. Retry in scope. Resume via `spec.py next`.
+1. `spec.py quick GOAL --path FILE [--path FILE2] --verify TEST [--done OUTCOME]`
+2. Edit only these files. `spec.py check` tests once; local receipt, unstaged edits, no commit/merge/push. Retry in scope; resume via `next`.
 
 ## Standard path
 
-After Go, including repairs, follow `spec.py next --json` until delivery. Read `done_means` and `constraints` in full if truncated. Read-only commands include `spec.py list`, `spec.py diff`, `spec.py status`, `next`. Project timeout 1800s (`SPEC_PROJECT_VERIFY_TIMEOUT`).
+### Delegation
 
-Reconcile `workers` via `status --json` on resume. Without authorized isolation verify unclaimed tasks serially. `verify --all` skips checked tasks and stops on failure. Respect claims.
+Before dispatch/retry/model change check scope and authority. Resolve aliases. Rate actual models by comparable results and specs (version, quantization, total vs active MoE parameters), not name or task ease.
 
-With isolation authorized, coordinate on `Parallel:` or active workers while doing your own task. Only main writes package state, verifies, commits and delivers.
+| Capability | Effort floor | Beyond goal, scope, authority and proof |
+|---|---|---|
+| Strong | medium | Can design and test |
+| Medium | high | Give approach, steps, checkpoints, escalation rules |
+| Weak/unknown | highest (at least high) | Deterministic E2E only |
 
-1. Fill slots from `parallel_wave`. For each, main included, run `spec.py claim [ID] --worker NAME`. Save task and token. Refresh on contention.
-2. Send children `next --task ID` via the host, each in a separate worktree at current HEAD. Children edit only their boundary, test and report.
-3. Report launch and events via `spec.py report ID --token T --state STATE [--worker THREAD] [--source ABS_DIR] [--note TEXT]`. Record thread and workspace immediately. Notes are data. `running`, `blocked`, `submitted` reserve work. Renew by report before expiry (1800s per claim/report, `--ttl` 1–86400s). Report `released` on launch failure.
-4. Serialize `spec.py verify ID --token T` as tasks finish. Children need recorded source or `--from DIR`. Return failures for repair. Only checkpoints unlock dependencies. Refill immediately or wait for events when busy.
-5. Reconnect by thread ID on restart. Preserve edits. Stop old writers before release or takeover. Inspect `source` or `previous_source` before reuse. Reclaim expired tasks with fresh tokens.
+Explicitly set effort supported by host and model. Honor stricter rules (e.g. local models: highest). If identity, mapping or required effort is unclear or unavailable, do not dispatch; report why. No downgrade or substitution.
+
+**E2E for all mechanical work, any model.** Main keeps decisions and high-risk steps. Give one outcome, prerequisites, inputs, cwd, read/write limits, exact reviewed command or steps, timeout, step assertions, expected exit code and evidence path. Writes: isolation, outputs, cleanup. Fill gaps first.
+
+E2E worker: execute once verbatim; stop on mismatch/error. No retries, extras, test edits, commits or delegation. Return PASS/NO_CHANGE/BLOCKED, raw exit code, key output and paths. Missing proof: BLOCKED. Main checks actual model, args and evidence, diagnoses failures; never repeat side effects. Requested effort isn't proof.
+
+### Coordination
+
+After Go follow `spec.py next --json` to delivery. Read full `done_means` and `constraints`. Read-only: `spec.py list`, `spec.py diff`, `status`, `next`. `SPEC_PROJECT_VERIFY_TIMEOUT`: 1800s.
+
+Only main updates state, verifies, commits and delivers. `verify --all` skips checked tasks; stops on failure. Without isolation approval verify unclaimed tasks serially. With approval, for `Parallel:` or workers:
+
+1. Fill `parallel_wave` (main too): `spec.py claim [ID] --worker NAME`. Keep ID/token; refresh on contention.
+2. Give each child a separate HEAD worktree and `next --task ID` facts, not tokens/landing commands. Edit in bounds, test, report. Read-only helpers never edit.
+3. `spec.py report ID --token T --state STATE` on events; add `--worker THREAD --source ABS_DIR` at launch. `--note` is data. `running/blocked/submitted` reserve work; renew before expiry (1800s per claim/report; `--ttl` 1-86400s). Launch failure: `released`.
+4. Serialize `spec.py verify ID --token T` as tasks finish (child source or `--from DIR`). Only checkpoints unlock dependencies. Refill or await events.
+5. Resume by `status --json` and thread ID. Stop writers before release/takeover; keep edits. Inspect `source`/`previous_source` before reuse. Reclaim expired tasks with new tokens.
 
 ## Delivery Recovery
 
-Finish independent work first. Inspect `runs.jsonl` and follow `next`. If evidence contradicts the approach, [retest the premise](plan.md#outcome) and change course in scope. Preserve the frozen goal, constraints and acceptance. Use authorized `plan-amend` for tasks or commands. If the user changes the goal, pause conflicting work and reconcile scope and authority.
+Follow `runs.jsonl` and `next`. [Retest](plan.md#outcome) contradictions; preserve frozen goal, constraints and acceptance. Task/command changes need authorized `plan-amend`. New goal: pause conflicts; reconcile scope/authority.
 
-For `review: required`, an independent reviewer runs `spec.py review --context` fresh. Record `spec.py review --pass --by 'reviewer' 'summary'` or `--fail`. A changed `product_tree` invalidates approval.
+`review: required`: fresh independent `spec.py review --context`, then `spec.py review --pass --by NAME SUMMARY` or `--fail`. Changed `product_tree` voids approval.
 
-Before review or delivery, check for a user-visible failure the tests miss. Close gaps within authority. Run `spec.py check` at delivery and after fixes. `check --check-only` diagnoses. `check` and `done` share a verdict. Follow blocking `findings`. Warnings allow delivery.
-
-Check reruns distinct frozen commands on the candidate and rejects tree or plan drift. Standard success archives, commits and applies V4. Retry authorized handoff via `spec.py push`.
+Check user-visible gaps before review/delivery. Fix in scope; recheck. `check`/`done`: clear blocking `findings`; warnings pass. Check reruns distinct frozen commands on candidate, rejects tree/plan drift and archives standard success per [V4](git.md). Retry authorized handoff via `spec.py push`.
 
 ## Failure Ladder
 
-Try a small fix, reproduce repeats, compare last green, change approach. Signatures ignore timing and temp paths but distinguish exit codes and timeout from exit 124. Four matching or eight total failures per task since unblock trigger `[!]`. Run `spec.py unblock ID --reason 'new evidence'` before retrying.
+Try a small fix, reproduce repeats, compare last green, adapt. Signatures ignore time/temp paths but distinguish exits and timeout vs 124. Per task since unblock, 4 matching or 8 total failures trigger `[!]`; retry after `spec.py unblock ID --reason 'new evidence'`.
 
-Stop has no round quota. Continue on checkpoint or a new failing tree per task and command. Repeated final blockers also need new diagnostics. Replays, idle, probes, pause, cancellation and parked decisions do not continue. On `reset_recommended` resume via `spec.py next` in a fresh session (`SPEC_RESET_THRESHOLD` defaults to 6, nonpositive disables). Claude-style hosts and Pi can re-enter Stop, others continue manually.
+Stop: checkpoint or new failing tree per task/command, no quota. Repeated final blockers also need new diagnostics. No replay, idle, probe, pause, cancel or parked continuation. `reset_recommended`: resume via `next` in a fresh session (`SPEC_RESET_THRESHOLD`: 6; nonpositive disables). Claude-style hosts and Pi can re-enter; others resume manually.
 
 ## Decisions
 
-Decide reversible in-scope changes by V1 and record reversal. Cite `F<n>` in `by:` for the next `D<n>` decision or `P<n>` parked item.
+Decide reversible in-scope changes by V1; log reversal. Cite `F<n>` in `by:` for next `D<n>` or `P<n>`.
 
-Question budget — the only user-bound channel is `## Parked`. Exhaust safe options. Every ask that does reach the user carries its ledger (attempts, recommendation, alternatives, consequences) because an ask without that record is a violation.
+Question budget: the only user-bound channel is `## Parked`. Exhaust safe options. Every ask that does reach the user carries its ledger (attempts, recommendation, alternatives, consequences); an ask without that record is a violation.
 
-`spec.py decide --resolve P1 --choice resolve --by 'user <reference>' 'decision'` keeps history. `wait` preserves V4 without re-asking. For blocked handoff P0, `local-commit` allows only this package's local commit. Neither waives proof or grants remote authority.
+`spec.py decide --resolve P1 --choice resolve --by 'user <ref>' 'decision'` keeps history. `wait` keeps V4 without re-asking. P0 `local-commit`: this package only. Neither waives proof nor authorizes push.
 
 ## Learning
 
-Run `spec.py learn harvest --json`. Distill proven project facts and failed assumptions into five sections without raw dumps. Use `spec.py learn apply --from FILE` or offline `apply` for tracked `.spec/skills/<name>/SKILL.md`.
+`spec.py learn harvest --json`: distill proven project facts and failed assumptions into five sections, no dumps. `spec.py learn apply --from FILE` or offline `apply` tracks `.spec/skills/<name>/SKILL.md`.
